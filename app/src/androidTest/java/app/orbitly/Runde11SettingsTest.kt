@@ -6,6 +6,8 @@ import android.content.Intent
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onFirst
@@ -43,7 +45,8 @@ class Runde11SettingsTest {
         try {
             rule.waitUntil(timeoutMs, check)
         } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            org.junit.Assert.fail("Zeitüberschreitung: $what")
+            val tree = runCatching { rule.onRoot().printToString(maxDepth = 12).take(3500) }.getOrDefault("?")
+            org.junit.Assert.fail("Zeitüberschreitung: $what\n$tree")
         }
     }
 
