@@ -45,7 +45,12 @@ class Runde11SettingsTest {
         try {
             rule.waitUntil(timeoutMs, check)
         } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            val tree = runCatching { rule.onRoot().printToString(maxDepth = 12).take(3500) }.getOrDefault("?")
+            val tree = runCatching {
+                val roots = rule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes()
+                val texts = rule.onAllNodes(androidx.compose.ui.test.isRoot().not(), useUnmergedTree = true).fetchSemanticsNodes()
+                    .mapNotNull { n -> n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("|") { t -> t.text } }
+                "Fenster=${roots.size} privat=${PrivateMode.active} Texte=" + texts.joinToString(" ; ").take(2500)
+            }.getOrElse { e2 -> "Diagnose-Fehler: $e2" }
             org.junit.Assert.fail("Zeitüberschreitung: $what\n$tree")
         }
     }
