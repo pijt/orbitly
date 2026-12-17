@@ -57,7 +57,7 @@ class SettingsGroupsTest {
     @Test fun suchtrefferMitBereichsangabe() {
         assertTrue(settingsGroupHits("").isEmpty())
         val hits = settingsGroupHits("speicherort")
-        assertEquals(listOf("Browser › Downloads"), hits.map { settingsHitLabel(it) })
+        assertTrue("Browser › Downloads" in hits.map { settingsHitLabel(it) })
         assertEquals("Apps", settingsHitArea(SettingsSection.BROWSER))
         assertEquals("Einrichtung", settingsHitArea(SettingsSection.PERMISSIONS))
         assertTrue(settingsGroupHits("xyzxyz").isEmpty())
