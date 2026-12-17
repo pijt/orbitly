@@ -164,13 +164,15 @@ object PlayerHomeLogic {
 class PlayerRecents(context: Context) {
     private val p = context.applicationContext.getSharedPreferences("playerhome", Context.MODE_PRIVATE)
 
-    fun load(): List<RecentItem> = PlayerHomeLogic.decode(p.getString("recent", null))
+    private val recentKey: String = PrivateMode.scopedKey("recent")
+
+    fun load(): List<RecentItem> = PlayerHomeLogic.decode(p.getString(recentKey, null))
 
     fun record(item: RecentItem) {
         // Bekannte Dauer eines schon gemerkten Eintrags nicht durch 0 überschreiben.
         val known = load().firstOrNull { old -> old.uri == item.uri }?.durationMs ?: 0L
         val merged = if (item.durationMs > 0L) item else item.copy(durationMs = known)
-        p.edit().putString("recent", PlayerHomeLogic.encode(PlayerHomeLogic.push(load(), merged))).apply()
+        p.edit().putString(recentKey, PlayerHomeLogic.encode(PlayerHomeLogic.push(load(), merged))).apply()
     }
 
     /** Merkt die Dauer eines Eintrags (für Fortschrittsbalken); unbekannte Uris bleiben unberührt. */
@@ -179,7 +181,7 @@ class PlayerRecents(context: Context) {
         val cur = load()
         if (cur.none { item -> item.uri == uri && item.durationMs != durationMs }) return
         val next = cur.map { item -> if (item.uri == uri) item.copy(durationMs = durationMs) else item }
-        p.edit().putString("recent", PlayerHomeLogic.encode(next)).apply()
+        p.edit().putString(recentKey, PlayerHomeLogic.encode(next)).apply()
     }
 }
 

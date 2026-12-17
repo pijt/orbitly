@@ -93,6 +93,7 @@ object AppSettings {
 
     fun load(context: Context) {
         if (loaded) return
+        PrivateAreas.init(context)
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         themeMode = runCatching { ThemeMode.valueOf(p.getString("theme", "") ?: "") }
             .getOrDefault(ThemeMode.SYSTEM)

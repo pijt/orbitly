@@ -93,6 +93,9 @@ object PipRatio {
 /** Merkt Fortsetzen-Position pro Datei und die Player-Schalter (Präfix `player_`). */
 class PlayerStore(context: Context) {
     private val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Im Privat-Modus werden Positionen unter eigenen Schlüsseln gemerkt (getrennter Verlauf). */
+    private val POS: String = if (PrivateMode.active) PrivateMode.PRIVATE_POS else "player_pos_"
+    private val TS: String = if (PrivateMode.active) PrivateMode.PRIVATE_TS else "player_ts_"
 
     /**
      * Merkt die Position unter [key] (Uri, bleibt für die Bibliothek) und, falls angegeben, zusätzlich
@@ -167,8 +170,6 @@ class PlayerStore(context: Context) {
 
     companion object {
         private const val PREFS = "player_store"
-        private const val POS = "player_pos_"
-        private const val TS = "player_ts_"
     }
 }
 

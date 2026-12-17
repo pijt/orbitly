@@ -209,7 +209,7 @@ fun MusicHomeScreen() {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(
                 "Musik", style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f).semantics { heading() },
+                modifier = Modifier.weight(1f).semantics { heading() }.privateEntry(androidx.compose.ui.platform.LocalContext.current),
             )
             TextButton(
                 onClick = { showOptions = true },

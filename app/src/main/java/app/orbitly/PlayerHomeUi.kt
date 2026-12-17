@@ -258,7 +258,7 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
                 Text(
                     "Orbitly Player",
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f).padding(vertical = 16.dp).semantics { heading() },
+                    modifier = Modifier.weight(1f).padding(vertical = 16.dp).semantics { heading() }.privateEntry(ctx),
                 )
                 TextButton(
                     onClick = { showOptions = true },

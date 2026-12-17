@@ -33,7 +33,7 @@ object LocalFiles : FileSource {
                     "Ordner nicht lesbar"
                 },
             )
-        files.map {
+        files.filter { !PrivateAreas.isHidden(it.absolutePath) }.map {
             FileItem(
                 it.name, it.absolutePath, it.isDirectory, if (it.isDirectory) 0L else it.length(), it.lastModified(),
                 isLink = runCatching { java.nio.file.Files.isSymbolicLink(it.toPath()) }.getOrDefault(false),

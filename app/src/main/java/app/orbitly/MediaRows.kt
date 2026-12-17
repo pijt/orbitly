@@ -77,7 +77,7 @@ object UsageLogic {
 
 /** Speichert die Öffnungszähler je Player ([scope], z. B. "video"). */
 class UsageStore(context: Context, scope: String) {
-    private val p = context.applicationContext.getSharedPreferences("usage_$scope", Context.MODE_PRIVATE)
+    private val p = context.applicationContext.getSharedPreferences(PrivateMode.scopedKey("usage_$scope"), Context.MODE_PRIVATE)
 
     fun all(): List<UsageEntry> = UsageLogic.decode(p.getString("entries", null))
 

@@ -171,7 +171,7 @@ fun GalleryScreen(
                     BarButton(text = "Zurück", description = "Galerie schließen", onClick = onClose)
                     Text(
                         "Galerie",
-                        modifier = Modifier.weight(1f).semantics { heading() },
+                        modifier = Modifier.weight(1f).semantics { heading() }.privateEntry(androidx.compose.ui.platform.LocalContext.current),
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                     )

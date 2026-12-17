@@ -81,6 +81,7 @@ enum class GestureAction(val label: String, val needsAccessibility: Boolean) {
     OPEN_FILE_MANAGER("Dateimanager öffnen", false),
     OPEN_GALLERY("Galerie öffnen", false),
     OPEN_MUSIC_PLAYER("Musikplayer öffnen", false),
+    OPEN_PRIVATE("Privaten Bereich öffnen", false),
     FLOW_MENU("Flow-Menü öffnen", false);
 
     /** Kurzbeschreibung je Aktion für die Auswahl. */
@@ -111,6 +112,7 @@ enum class GestureAction(val label: String, val needsAccessibility: Boolean) {
             OPEN_FILE_MANAGER -> "Öffnet den Dateimanager."
             OPEN_GALLERY -> "Öffnet die Galerie."
             OPEN_MUSIC_PLAYER -> "Öffnet den Musikplayer."
+            OPEN_PRIVATE -> "Öffnet den privaten Bereich und schaltet den Privat-Modus ein."
             FLOW_MENU -> "Öffnet das Flow-Menü am Button."
         }
 
@@ -122,7 +124,7 @@ enum class GestureAction(val label: String, val needsAccessibility: Boolean) {
             BACK, HOME, RECENTS, APP_SWITCH, QUICK_SETTINGS -> ActionGroup.SYSTEM
             SCREENSHOT_FULL, SCREENSHOT_CROP, SCREENSHOT_LONG, RECORD_TOGGLE, BURST_SCREENSHOT -> ActionGroup.CAPTURE
             VOICE_INPUT, OPEN_CLIPBOARD, TEXT_PICKER -> ActionGroup.TEXT
-            FLOATING_PLAYER, OPEN_VIDEO_PLAYER, OPEN_FILE_MANAGER, OPEN_GALLERY, OPEN_MUSIC_PLAYER -> ActionGroup.GENERAL
+            FLOATING_PLAYER, OPEN_VIDEO_PLAYER, OPEN_FILE_MANAGER, OPEN_GALLERY, OPEN_MUSIC_PLAYER, OPEN_PRIVATE -> ActionGroup.GENERAL
             CLOSE_THIS_APP, CLOSE_OTHER_APPS -> ActionGroup.APPS
         }
 

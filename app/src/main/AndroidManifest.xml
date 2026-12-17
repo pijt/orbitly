@@ -318,6 +318,28 @@
             android:exported="false"
             android:label="Orbitly Musik" />
 
+        <!-- Privater Bereich: neutraler Name, nicht in der Übersicht der letzten Apps -->
+        <activity
+            android:name=".PrivateHomeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="Notizen" />
+
+        <!-- Tarn-Icon: standardmäßig aus; wird im privaten Bereich ein- und ausgeschaltet -->
+        <activity-alias
+            android:name=".PrivateLauncher"
+            android:targetActivity=".PrivateHomeActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Notizen"
+            android:icon="@mipmap/ic_notes"
+            android:roundIcon="@mipmap/ic_notes">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <activity
             android:name=".MediaLibraryActivity"
             android:exported="false"

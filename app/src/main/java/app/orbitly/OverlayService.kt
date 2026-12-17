@@ -657,6 +657,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                     Toast.makeText(this, AppLaunchLogic.failureMessage(target = target), Toast.LENGTH_SHORT).show()
                 }
             }
+            GestureAction.OPEN_PRIVATE -> PrivateHome.open(this)
             GestureAction.FLOW_MENU -> openFlowMenu()
             else -> Unit
         }

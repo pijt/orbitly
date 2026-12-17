@@ -94,7 +94,8 @@ class ConflictResolver(private val ask: suspend (FileConflict) -> Pair<ConflictC
 /** "Zuletzt geöffnet": zuletzt im Dateimanager geöffnete lokale Dateien (neueste zuerst, ohne Duplikate, begrenzt). */
 object FmRecents {
     const val MAX = 30
-    private const val KEY = "fm_recent_files"
+    private const val BASE_KEY = "fm_recent_files"
+    private val KEY: String get() = PrivateMode.scopedKey(BASE_KEY)
 
     /** Setzt [path] an den Anfang; ein vorhandener Eintrag rückt nach vorn, die Liste bleibt auf [max] begrenzt. */
     fun push(list: List<String>, path: String, max: Int = MAX): List<String> =
