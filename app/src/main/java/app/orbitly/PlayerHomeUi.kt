@@ -99,6 +99,7 @@ private fun displayName(ctx: Context, uri: Uri): String? = runCatching {
 }.getOrNull()
 
 private fun playRecent(ctx: Context, item: RecentItem, startMs: Long = 0L) {
+    UsageStore(ctx, "video").hit(item.uri, item.title, "file")
     VideoPlayerActivity.start(context = ctx, uris = listOf(Uri.parse(item.uri)), index = 0, startMs = startMs)
 }
 
@@ -202,6 +203,8 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
     val store = remember { PlayerStore(ctx) }
     var recent by remember { mutableStateOf(recents.load()) }
     var positions by remember { mutableStateOf(store.allPositions()) }
+    val usage = remember { UsageStore(ctx, "video") }
+    var topUsed by remember { mutableStateOf(usage.top(8)) }
     var browse by remember { mutableStateOf(false) }
     var browseStart by remember { mutableStateOf<String?>(null) }
     var showFilter by remember { mutableStateOf(false) }
@@ -212,7 +215,7 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) { recent = recents.load(); positions = store.allPositions() }
+            if (event == Lifecycle.Event.ON_RESUME) { recent = recents.load(); positions = store.allPositions(); topUsed = usage.top(8) }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -274,6 +277,67 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
                 )
             }
         }
+        val others = videos.filter { it.uri != continueItem?.uri }
+        val resumables = others.filter { v -> (positions[v.uri] ?: 0L) > 0L }.take(10)
+        if (resumables.isNotEmpty()) {
+            item(key = "row-resume") {
+                MediaRow(title = "Weiter ansehen", items = resumables, key = { v -> "r:" + v.uri }) { v ->
+                    val at = PlayerHomeLogic.resumePoint(v, positions)
+                    MediaCard(
+                        title = v.title,
+                        subtitle = PlayerHomeLogic.resumeLabel(at, v.durationMs),
+                        progress = PlayerHomeLogic.progressFraction(at, v.durationMs),
+                        onClick = { playRecent(ctx, v, startMs = at) },
+                    ) { VideoPreview(v.uri, at, Modifier.fillMaxSize()) }
+                }
+            }
+        }
+        if (topUsed.isNotEmpty()) {
+            item(key = "row-top") {
+                MediaRow(title = "Meistgenutzt", items = topUsed, key = { u -> "u:" + u.kind + u.key }) { u ->
+                    UsageTile(
+                        icon = if (u.kind == "folder") "\uD83D\uDCC1" else "\u25B6",
+                        label = u.label,
+                        count = u.count,
+                        onClick = {
+                            if (u.kind == "folder") { browseStart = u.key; browse = true }
+                            else playRecent(ctx, RecentItem(u.key, u.label, true))
+                        },
+                    )
+                }
+            }
+        }
+        if (videos.isEmpty()) {
+            item(key = "recent-head") {
+                Text(
+                    PlayerHomeLogic.RECENT_LABEL,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(16.dp).semantics { heading() },
+                )
+            }
+            item(key = "recent-empty") {
+                Column {
+                    Text(PlayerHomeLogic.RECENT_EMPTY, modifier = Modifier.padding(horizontal = 16.dp))
+                    Text(
+                        "Tippe auf \u201EDatei \u00F6ffnen\u201C, um ein Video abzuspielen. Gespielte Videos erscheinen hier.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        } else {
+            item(key = "row-recent") {
+                MediaRow(title = PlayerHomeLogic.RECENT_LABEL, items = videos, key = { v -> "z:" + v.uri }) { v ->
+                    val at = if (resumeOn) PlayerHomeLogic.resumePoint(v, positions) else 0L
+                    MediaCard(
+                        title = v.title,
+                        subtitle = if (at > 0L) PlayerHomeLogic.resumeLabel(at, v.durationMs) else "Video",
+                        progress = PlayerHomeLogic.progressFraction(at, v.durationMs),
+                        onClick = { playRecent(ctx, v) },
+                    ) { VideoPreview(v.uri, at, Modifier.fillMaxSize()) }
+                }
+            }
+        }
         items(PlayerHomeLogic.Entry.entries.toList(), key = { entry -> "entry:" + entry.name }) { e ->
             val action = {
                 when (e) {
@@ -308,31 +372,6 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
                         }
                     }
                 }
-            }
-        }
-        item(key = "recent-head") {
-            Text(
-                PlayerHomeLogic.RECENT_LABEL,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(16.dp).semantics { heading() },
-            )
-        }
-        if (videos.isEmpty()) {
-            item(key = "recent-empty") {
-                Column {
-                    Text(PlayerHomeLogic.RECENT_EMPTY, modifier = Modifier.padding(horizontal = 16.dp))
-                    Text(
-                        "Tippe auf „Datei öffnen“, um ein Video abzuspielen. Gespielte Videos erscheinen hier.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        } else {
-            items(videos, key = { video -> video.uri }) { video ->
-                val at = if (resumeOn) PlayerHomeLogic.resumePoint(video, positions) else 0L
-                RecentRow(item = video, positionMs = at, onPlay = { playRecent(ctx, video) })
-                HorizontalDivider()
             }
         }
     }

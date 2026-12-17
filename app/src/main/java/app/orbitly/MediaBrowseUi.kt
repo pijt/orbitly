@@ -73,6 +73,10 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val showHidden = remember { MediaFolderFilterStore(ctx).load().showHidden }
+    val usage = remember { UsageStore(ctx, "video") }
+    fun countFolder(folder: String?) {
+        if (!folder.isNullOrBlank()) usage.hit(folder, folder.trimEnd('/').substringAfterLast('/'), "folder")
+    }
 
     LaunchedEffect(path) {
         val p = path
@@ -93,7 +97,7 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             TextButton(onClick = back) { Text("Zurück") }
-            if (listing.media.isNotEmpty()) TextButton(onClick = { playBrowsedFolder(ctx, listing.media) }) { Text("Ordner abspielen") }
+            if (listing.media.isNotEmpty()) TextButton(onClick = { countFolder(path); playBrowsedFolder(ctx, listing.media) }) { Text("Ordner abspielen") }
             MediaBrowse.breadcrumbs(path, volumes).forEach { c ->
                 TextButton(onClick = { path = c.path }) { Text(c.label + " ›") }
             }
@@ -111,6 +115,7 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
                     )
                     if (path != null) TextButton(onClick = {
                         scope.launch {
+                            countFolder(f.path)
                             val r = withContext(Dispatchers.IO) { LocalFiles.list(f.path) }
                             playBrowsedFolder(ctx, r.getOrNull()?.let { MediaBrowse.listing(it, showHidden).media }.orEmpty())
                         }
@@ -121,7 +126,7 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
             items(listing.media, key = { "f:" + it.path }) { m ->
                 Text(
                     m.name, maxLines = 2,
-                    modifier = Modifier.fillMaxWidth().clickable { playBrowsed(ctx, listing.media, m) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { countFolder(path); playBrowsed(ctx, listing.media, m) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
                 )
                 HorizontalDivider()
             }
