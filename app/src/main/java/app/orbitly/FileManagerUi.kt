@@ -3,6 +3,10 @@ package app.orbitly
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background as fmBackground
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -721,6 +725,12 @@ private fun FmEntry(
     extraInfo: (FileItem) -> String? = { null },
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    // Gewählte Einträge sind farblich hinterlegt, nicht nur mit Haken markiert.
+    val tint by animateColorAsState(
+        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent,
+        label = "fmSelected",
+    )
     var menu by remember { mutableStateOf(false) }
     val wantDuration = showDuration && FmInfo.DURATION in fields
     val duration by produceState<Long?>(
@@ -748,6 +758,7 @@ private fun FmEntry(
     val click = Modifier.combinedClickable(
         onClick = { if (selecting) onToggle(item) else actions.onOpen(item) },
         onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             if (dragSelect) {
                 if (!isSelected) onToggle(item)
             } else if (selecting && isSelected) menu = true else if (!isSelected) onToggle(item) else menu = true
@@ -758,7 +769,7 @@ private fun FmEntry(
         contentDescription = rowDesc
         this.selected = isSelected
     }
-    Box {
+    Box(Modifier.fmBackground(tint)) {
         if (grid) {
             Column(
                 click.then(describe).padding(6.dp).fillMaxWidth(),
@@ -776,7 +787,7 @@ private fun FmEntry(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (selecting) Checkbox(checked = isSelected, onCheckedChange = { onToggle(item) })
-                    if (thumbs) FileThumb(item, size = 36.dp) else FileTypeIcon(item.name, item.isDir, size = 36.dp)
+                    if (thumbs) FileThumb(item, size = 44.dp) else FileTypeIcon(item.name, item.isDir, size = 44.dp)
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
                         Text(
                             item.name + if (item.isLink) "  ↪ Link" else "",
