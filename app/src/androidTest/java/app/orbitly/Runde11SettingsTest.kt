@@ -233,7 +233,7 @@ class Runde11SettingsTest {
 
                 // Dialog "Ordner und Versteckte" aus der Startansicht.
                 val entry = PlayerHomeLogic.Entry.FOLDER_FILTER.label
-                runCatching { rule.onNode(hasScrollAction()).performScrollToNode(hasText(entry)) }
+                runCatching { rule.onNode(hasScrollAction()).performScrollToNode(androidx.compose.ui.test.hasText(entry)) }
                 rule.waitForIdle()
                 rule.onAllNodesWithText(entry).onFirst().performClick()
                 waitFor("Dialog Ordner und Versteckte") { hasText("Versteckte Dateien/Ordner zeigen") }
