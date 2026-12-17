@@ -106,7 +106,7 @@ fun FileHome(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 4.dp),
     ) {
-        Text("Startseite", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+        Text("Startseite", style = MaterialTheme.typography.titleMedium, modifier = Modifier.privateEntry(context).semantics { heading() })
         if (d == null) {
             Text("Wird geladen …", style = MaterialTheme.typography.bodySmall)
             return@Column

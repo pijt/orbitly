@@ -50,7 +50,7 @@ object GalleryStore {
     fun query(resolver: ContentResolver): List<GalleryItem> =
         (queryTable(resolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isImage = true) +
             queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isImage = false))
-            .filterNot { PrivateAreas.isHiddenKey(it.entry.folderKey) }
+            .filterNot { HideRules.isHiddenMedia(it.entry.folderKey, it.entry.title, it.entry.dataPath) }
 
     private fun queryTable(resolver: ContentResolver, table: Uri, isImage: Boolean): List<GalleryItem> {
         // DURATION nur bei Videos abfragen (die Bilder-Tabelle hat die Spalte nicht sicher).

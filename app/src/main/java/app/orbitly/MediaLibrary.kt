@@ -213,7 +213,7 @@ object MediaLibrary {
     fun query(resolver: ContentResolver): List<MediaEntry> =
         (queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) +
             queryTable(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, false))
-            .filterNot { PrivateAreas.isHiddenKey(it.folderKey) }
+            .filterNot { HideRules.isHiddenMedia(it.folderKey, it.title, it.dataPath) }
 
     private fun queryTable(resolver: ContentResolver, table: Uri, video: Boolean): List<MediaEntry> {
         val projection = (listOf(

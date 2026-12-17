@@ -196,6 +196,8 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         pendingTap = null
         runCatching { picker?.dismiss() }
         picker = null
+        runCatching { screenPick?.cancel() }
+        screenPick = null
         runCatching { OcrEngine.release() }
         runCatching { FlowMenu.dismiss() }
         clipboardWatcher?.stop()
@@ -428,7 +430,34 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         }
     }
 
-    private enum class TouchState { PENDING, ARMED, SWIPING, MOVING, IGNORED }
+    private enum class TouchState { PENDING, ARMED, SWIPING, MOVING, PICKING, IGNORED }
+
+    // --- Auswahl-Modus (sofort ziehen) ---
+
+    private var screenPick: ScreenPickController? = null
+
+    private val screenPickHost = object : ScreenPickHost {
+        override fun setButtonHidden(hidden: Boolean) {
+            if (destroyed) return
+            if (hidden) {
+                buttonView?.alpha = 0f
+            } else {
+                applyIdle(false)
+                scheduleIdle()
+            }
+        }
+        override fun hideForCapture(hide: Boolean) {
+            hiddenForCapture = hide
+            applyVisibility()
+        }
+        override fun realScreenSize() = this@OverlayService.realScreenSize()
+        override fun requestCapture() = requestCapturePermission()
+    }
+
+    private fun startScreenPick(x: Float, y: Float): Boolean {
+        val c = screenPick ?: ScreenPickController(this, wm, handler, screenPickHost).also { screenPick = it }
+        return c.begin(x, y)
+    }
 
     /**
      * Gestenerkennung am Button über Bildschirmkoordinaten (kein Ruckeln beim Verschieben):
@@ -475,7 +504,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     // Zweiter Finger: Geste verwerfen (kein Tippen/Wischen/Halten aus Versehen). Verschieben läuft weiter.
                     handler.removeCallbacks(arm)
-                    if (state != TouchState.MOVING) state = TouchState.IGNORED
+                    if (state != TouchState.MOVING && state != TouchState.PICKING) state = TouchState.IGNORED
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -484,9 +513,21 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                     when (state) {
                         TouchState.PENDING -> if (hypot(dx, dy) >= GestureTuning.effectiveSwipePx(slop, AppSettings.swipeSensitivity)) {
                             handler.removeCallbacks(arm)
-                            state = TouchState.SWIPING
-                            vibrateSwipeTick()
+                            // Sofort ziehen: Auswahl-Modus, wenn die Richtung keine belegte Wischgeste hat.
+                            val dir = Gesture.swipe(dx, dy, AppSettings.flowEightDirections)
+                            val pick = ScreenPickLogic.shouldStart(
+                                enabled = AppSettings.screenPickEnabled,
+                                handwritingEnabled = AppSettings.handwritingEnabled,
+                                swipeDirectionAssigned = AppSettings.actionFor(dir) != GestureAction.NONE,
+                            )
+                            if (pick && startScreenPick(e.rawX, e.rawY)) {
+                                state = TouchState.PICKING
+                            } else {
+                                state = TouchState.SWIPING
+                                vibrateSwipeTick()
+                            }
                         }
+                        TouchState.PICKING -> screenPick?.move(e.rawX, e.rawY)
                         TouchState.ARMED -> if (moved) state = TouchState.MOVING
                         TouchState.MOVING -> {
                             params.x = startX + dx.toInt()
@@ -529,6 +570,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                             }
                         }
                         TouchState.MOVING -> snapToEdge(v, params)
+                        TouchState.PICKING -> screenPick?.release(e.rawX, e.rawY)
                         TouchState.IGNORED -> Unit
                     }
                     true
@@ -537,6 +579,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                     handler.removeCallbacks(arm)
                     scheduleIdle()
                     if (state == TouchState.MOVING) snapToEdge(v, params)
+                    if (state == TouchState.PICKING) screenPick?.cancel()
                     true
                 }
                 else -> false

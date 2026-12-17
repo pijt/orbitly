@@ -395,6 +395,8 @@ class FmItemActions(
     val onBookmark: ((FileItem) -> Unit)? = null,
     /** "Pfad kopieren"; null = Pfad direkt in die Zwischenablage legen */
     val onCopyPath: ((FileItem) -> Unit)? = null,
+    /** "Als privat markieren" / "Nicht mehr privat" (nur Ordner, nur im Privat-Modus) */
+    val onTogglePrivate: ((FileItem) -> Unit)? = null,
 )
 
 internal fun copyPathToClipboard(context: Context, path: String) {
@@ -635,20 +637,29 @@ fun FmFileList(
     onSelectionChange: ((Set<String>) -> Unit)? = null,
     /** Zusätzlicher Text der Infozeile je Eintrag (z. B. "87 % ähnlich"); null = nichts. */
     extraInfo: (FileItem) -> String? = { null },
+    /** Scroll-Positionen je Ordner merken; null = nicht merken. Zusammen mit [navKey] (Pfad des angezeigten Ordners). */
+    navMemory: FileNavScrollMemory? = null,
+    navKey: String? = null,
 ) {
     val context = LocalContext.current
     val version = FileSettings.version.intValue
     val size = gridSizeDp ?: remember(version) { FmPrefs.loadGridSize(context) }
     val fields = remember(version) { FmPrefs.loadInfoFields(context) }
     val selecting = selected.isNotEmpty()
+    // Die Einträge gehören zum Ordner [navKey], wenn ihr Elternordner dem Schlüssel entspricht (sonst steht noch der alte Ordner da)
+    val navReady = navMemory != null && navKey != null && items.isNotEmpty() &&
+        FileNavLogic.parent(items.first().path) == FileNavLogic.clean(navKey)
     if (grid) {
-        LazyVerticalGrid(columns = GridCells.Adaptive(size.dp), modifier = modifier) {
+        val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        if (navMemory != null && navKey != null) FileNavScrollSync(gridState, navMemory, FileNavLogic.clean(navKey), navReady)
+        LazyVerticalGrid(columns = GridCells.Adaptive(size.dp), modifier = modifier, state = gridState) {
             gridItems(items, key = { it.path }) { item ->
                 FmEntry(item, true, item.path in selected, selected, selecting, actions, onToggle, thumbs, thumbs, fields, extraInfo = extraInfo)
             }
         }
     } else {
         val listState = rememberLazyListState()
+        if (navMemory != null && navKey != null) FileNavScrollSync(listState, navMemory, FileNavLogic.clean(navKey), navReady)
         val curItems by rememberUpdatedState(items)
         val curSelected by rememberUpdatedState(selected)
         val curChange by rememberUpdatedState(onSelectionChange)
@@ -824,6 +835,11 @@ private fun FmEntry(
             }
             actions.onEdit?.let { f -> DropdownMenuItem(text = { Text("Komprimieren / Schneiden") }, onClick = { menu = false; f(item) }) }
             if (item.isDir) actions.onBookmark?.let { f -> DropdownMenuItem(text = { Text("Lesezeichen") }, onClick = { menu = false; f(item) }) }
+            if (item.isDir) actions.onTogglePrivate?.let { f ->
+                FilePrivateLogic.menuLabel(PrivateMode.active, FilePrivateLogic.isMarked(item.path, PrivateAreas.all()))?.let { label ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; f(item) })
+                }
+            }
             DropdownMenuItem(
                 text = { Text("Pfad kopieren") },
                 onClick = { menu = false; actions.onCopyPath?.invoke(item) ?: copyPathToClipboard(context, item.path) },
@@ -855,10 +871,18 @@ fun FmFolderPicker(
     title: String = "Zielordner wählen",
     confirmLabel: String = "Hier wählen",
 ) {
+    val context = LocalContext.current
     var path by remember { mutableStateOf(startPath) }
     var folders by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    val nav = rememberFileNavController(startPath)
+    val scrollMemory = remember { FileNavScrollMemory() }
+    val listState = rememberLazyListState()
+    val local = source === LocalFiles
+    val volumes = remember { if (local) StorageRoots.volumes(context) else emptyList() }
+    val navRoot = if (local) (StorageLogic.volumeFor(path, volumes.map { it.path }) ?: source.root) else source.root
+    val go: (String) -> Unit = { p -> path = p; nav.visit(p) }
 
     LaunchedEffect(path) {
         loading = true
@@ -867,6 +891,8 @@ fun FmFolderPicker(
         error = r.exceptionOrNull()?.let { it.message ?: "Ordner nicht lesbar" }
         loading = false
     }
+    val listReady = !loading && folders.isNotEmpty() && FileNavLogic.parent(folders.first().path) == FileNavLogic.clean(path)
+    FileNavScrollSync(listState, scrollMemory, FileNavLogic.clean(path), listReady)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -876,13 +902,24 @@ fun FmFolderPicker(
                 if (places.isNotEmpty()) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         places.forEach { pl ->
-                            FilterChip(selected = path == pl.path, onClick = { path = pl.path }, label = { Text(pl.label, maxLines = 1) })
+                            FilterChip(selected = path == pl.path, onClick = { go(pl.path) }, label = { Text(pl.label, maxLines = 1) })
                         }
                     }
                 }
-                Text(path, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                FileNavBar(
+                    crumbs = FileNavLogic.crumbs(navRoot, path, StorageLogic.labelFor(navRoot, volumes)),
+                    currentPath = path,
+                    onNavigate = { p -> p?.let(go) },
+                    canBack = nav.history.canBack,
+                    canForward = nav.history.canForward,
+                    onBack = { nav.back()?.let { path = it } },
+                    onForward = { nav.forward()?.let { path = it } },
+                    onUp = FmFolderPickerLogic.parentOf(path)?.let { parent -> val up: () -> Unit = { go(parent) }; up },
+                    allowTyping = local,
+                    showJumps = local,
+                )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(Modifier.heightIn(max = 320.dp), state = listState) {
                     FmFolderPickerLogic.parentOf(path)?.let { parent ->
                         item(key = "..") {
                             Text(
@@ -890,7 +927,7 @@ fun FmFolderPicker(
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { path = parent }
+                                    .clickable { go(parent) }
                                     .semantics { contentDescription = "Eine Ebene höher"; role = Role.Button }
                                     .padding(vertical = 14.dp),
                             )
@@ -904,7 +941,7 @@ fun FmFolderPicker(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = FmFolderPickerLogic.canPick(f.path, blocked)) { path = f.path }
+                                .clickable(enabled = FmFolderPickerLogic.canPick(f.path, blocked)) { go(f.path) }
                                 .semantics { contentDescription = "Ordner ${f.name}"; role = Role.Button }
                                 .padding(vertical = 14.dp),
                         )
@@ -916,7 +953,10 @@ fun FmFolderPicker(
             }
         },
         confirmButton = {
-            TextButton(enabled = FmFolderPickerLogic.canPick(path, blocked), onClick = { onPick(path) }) { Text(confirmLabel) }
+            TextButton(enabled = FmFolderPickerLogic.canPick(path, blocked), onClick = {
+                if (local) FileNavRecentFolders.record(context, path)
+                onPick(path)
+            }) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )

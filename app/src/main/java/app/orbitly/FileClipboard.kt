@@ -16,7 +16,7 @@ object FileClipboard {
     val items: List<String> get() = list
     val cut: Boolean get() = isCut
 
-    private const val PREFS = "file_clipboard"
+    private const val PREFS_BASE = "file_clipboard"
     private const val KEY_PATHS = "paths"
     private const val KEY_CUT = "cut"
 
@@ -24,13 +24,24 @@ object FileClipboard {
     const val MAX_PERSISTED = 500
 
     private var prefs: android.content.SharedPreferences? = null
+    private var loadedPrivate: Boolean? = null
 
     /**
      * Verbindet die Zwischenablage mit dem Speicher und lädt einen gespeicherten Inhalt,
      * falls im Prozess noch nichts liegt. Mehrfach aufrufbar (z. B. in onCreate).
      */
     fun init(context: Context) {
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        val active = PrivateMode.active
+        val before = loadedPrivate
+        if (before != null && before != active) {
+            // Moduswechsel: Inhalt des anderen Modus verschwindet aus dem Speicher; beim Verlassen des Privat-Modus auch von der Platte
+            list = emptyList()
+            isCut = false
+            if (before) app.deleteSharedPreferences(PREFS_BASE + "_priv")
+        }
+        loadedPrivate = active
+        val p = app.getSharedPreferences(if (active) PREFS_BASE + "_priv" else PREFS_BASE, Context.MODE_PRIVATE)
         prefs = p
         if (list.isNotEmpty()) return
         val restored = decode(p.getString(KEY_PATHS, null))
@@ -112,6 +123,7 @@ object FmRecents {
 
     fun load(c: Context): List<String> =
         decode(c.applicationContext.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE).getString(KEY, null))
+            .filterNot { HideRules.isHiddenPath(it) }
 
     fun record(c: Context, path: String) {
         val p = c.applicationContext.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE)

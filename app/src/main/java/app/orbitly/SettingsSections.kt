@@ -34,7 +34,7 @@ fun settingsKeywords(section: SettingsSection): List<String> = when (section) {
     SettingsSection.FILES -> listOf("dateimanager", "sortierung", "ansicht", "raster", "versteckt", "papierkorb", "start-ordner", "bestätigung")
     SettingsSection.PLAYER -> listOf("video", "audio", "tempo", "untertitel", "fortsetzen", "hintergrund", "komprimieren", "schneiden", "medienbibliothek", "seitenverhältnis")
     SettingsSection.APPEARANCE -> listOf("modus", "dunkel", "hell", "akzent", "farbe", "thema")
-    SettingsSection.BACKUP -> listOf("backup", "sichern", "wiederherstellen", "export", "import", "datei")
+    SettingsSection.BACKUP -> listOf("backup", "sichern", "wiederherstellen", "export", "import", "datei", "vergessen", "verlauf löschen")
 }
 
 /** Reine Suche: leere Eingabe trifft alles; sonst Titel oder Suchbegriffe (ohne Groß-/Kleinschreibung). */

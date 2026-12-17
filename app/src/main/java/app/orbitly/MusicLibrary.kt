@@ -20,6 +20,8 @@ data class MusicTrack(
     /** Ordnerschlüssel (RELATIVE_PATH), z. B. "Music/Alben/". */
     val folderKey: String,
     val folderName: String,
+    /** Dateiname mit Endung (für Sichtbarkeitsregeln); leer, wenn unbekannt. */
+    val fileName: String = "",
 )
 
 /** Ansichten der Musik-Startseite. */
@@ -261,12 +263,13 @@ object MusicQuery {
                         sizeBytes = c.getLong(iSize),
                         folderKey = c.getString(iPath).orEmpty(),
                         folderName = c.getString(iBucket).orEmpty(),
+                        fileName = name,
                     )
                 }
             }
         } catch (e: SecurityException) {
             // Recht fehlt: leere Liste, die Oberfläche fragt das Recht ab.
         }
-        return out.filterNot { PrivateAreas.isHiddenKey(it.folderKey) }
+        return out.filterNot { HideRules.isHiddenMedia(it.folderKey, it.fileName) }
     }
 }

@@ -260,6 +260,7 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f).padding(vertical = 16.dp).semantics { heading() }.privateEntry(ctx),
                 )
+                AppNavMoreApps(current = AppTarget.VIDEO_PLAYER)
                 TextButton(
                     onClick = { showOptions = true },
                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Optionen: Startverhalten und Einhandbedienung" },

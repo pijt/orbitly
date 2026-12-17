@@ -246,11 +246,11 @@ object StorageRoots {
     }
 
     fun bookmarks(context: Context): List<StorageRoot> =
-        StorageLogic.parseBookmarks(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_BOOKMARKS, null))
+        StorageLogic.parseBookmarks(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PrivateMode.scopedKey(KEY_BOOKMARKS), null))
 
     fun saveBookmarks(context: Context, list: List<StorageRoot>) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_BOOKMARKS, StorageLogic.serializeBookmarks(list)).apply()
+            .edit().putString(PrivateMode.scopedKey(KEY_BOOKMARKS), StorageLogic.serializeBookmarks(list)).apply()
     }
 
     /** Alle Orte in Anzeigereihenfolge. */

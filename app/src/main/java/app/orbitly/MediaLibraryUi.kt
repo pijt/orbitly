@@ -224,13 +224,18 @@ fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
     }
     val folders = remember(allFolders, kind, query) { MediaLibrary.filterFolders(allFolders, kind, query) }
 
+    androidx.activity.compose.BackHandler(enabled = openKey != null) { openKey = null }
+
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         val open = folders.firstOrNull { it.key == openKey }
-        Text(
-            open?.name ?: "Medienbibliothek",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(16.dp),
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                open?.name ?: "Medienbibliothek",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f).padding(16.dp),
+            )
+            if (open == null) AppNavMoreApps(current = null)
+        }
         if (open == null) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),

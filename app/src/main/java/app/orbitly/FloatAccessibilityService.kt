@@ -112,6 +112,27 @@ class FloatAccessibilityService : AccessibilityService() {
     /** true, wenn gerade ein Tastaturfenster sichtbar ist (für „Bei Tastatur ausblenden“). */
     fun keyboardOpen(): Boolean = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
+    /**
+     * Kleinstes Bild-/Text-Objekt (Typ, Bounds, Text) an einem Bildschirmpunkt, ohne das eigene Fenster.
+     * null, wenn dort nichts erkannt wird. Für den Auswahl-Modus.
+     */
+    fun nodeAt(x: Int, y: Int): ScreenPickTarget? {
+        val roots = windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .filter { w -> Rect().also { w.getBoundsInScreen(it) }.contains(x, y) }
+            .mapNotNull { it.root }
+            .filter { it.packageName?.toString() != packageName }
+            .ifEmpty {
+                listOfNotNull(rootInActiveWindow?.takeIf { it.packageName?.toString() != packageName })
+            }
+        for (root in roots) {
+            val found = mutableListOf<ScreenPickTarget>()
+            ScreenPickNodes.collect(root, x, y, found)
+            ScreenPickLogic.chooseTarget(found, x.toFloat(), y.toFloat())?.let { return it }
+        }
+        return null
+    }
+
     /** Sichtbarer Text aller App-Fenster außer dem eigenen. Leer, wenn die Apps nichts hergeben. */
     fun readScreenText(): List<PickBox> {
         val out = mutableListOf<PickBox>()

@@ -25,6 +25,18 @@ object BrowserStore {
     fun init(context: Context) {
         if (helper == null) helper = Helper(context.applicationContext, "browser.db")
         if (privHelper == null) privHelper = Helper(context.applicationContext, "browser_priv.db")
+        HideRules.init(context)
+    }
+
+    /** Vergessen: löscht im Normalbetrieb-Verlauf (nicht im privaten) alle Einträge mit Treffer in den Domain-Regeln. Gibt die Anzahl zurück. */
+    fun purgeHidden(): Int {
+        val db = helper?.writableDatabase ?: return 0
+        val ids = db.query("history", arrayOf("id", "url"), null, null, null, null, null).use { c ->
+            buildList { while (c.moveToNext()) if (HideRules.matchesDomainRaw(c.getString(1).orEmpty())) add(c.getLong(0)) }
+        }
+        for (id in ids) db.delete("history", "id = ?", arrayOf(id.toString()))
+        if (ids.isNotEmpty() && !PrivateMode.active) version++
+        return ids.size
     }
 
     fun addBookmark(title: String, url: String) {
@@ -133,13 +145,15 @@ object BrowserStore {
 
     private fun list(table: String, filter: String, limit: Int): List<BrowserEntry> {
         val db = h()?.readableDatabase ?: return emptyList()
+        // Mit Domain-Regeln ohne Limit holen und danach filtern, damit das Limit nur sichtbare Einträge zählt.
+        val sqlLimit: String? = if (HideRules.hasDomainRules()) null else limit.toString()
         val cursor = if (filter.isBlank()) {
-            db.query(table, null, null, null, null, null, "time DESC, id DESC", limit.toString())
+            db.query(table, null, null, null, null, null, "time DESC, id DESC", sqlLimit)
         } else {
             val pattern = "%" + filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             db.query(
                 table, null, "title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\'", arrayOf(pattern, pattern),
-                null, null, "time DESC, id DESC", limit.toString(),
+                null, null, "time DESC, id DESC", sqlLimit,
             )
         }
         val result = mutableListOf<BrowserEntry>()
@@ -149,7 +163,8 @@ object BrowserStore {
             val urlCol = it.getColumnIndexOrThrow("url")
             val timeCol = it.getColumnIndexOrThrow("time")
             val folderCol = it.getColumnIndex("folder")
-            while (it.moveToNext()) {
+            while (it.moveToNext() && result.size < limit) {
+                if (HideRules.isHiddenDomain(it.getString(urlCol).orEmpty())) continue
                 val folder = if (folderCol >= 0) it.getString(folderCol) ?: "" else ""
                 result.add(BrowserEntry(it.getLong(idCol), it.getString(titleCol) ?: "", it.getString(urlCol), it.getLong(timeCol), folder))
             }

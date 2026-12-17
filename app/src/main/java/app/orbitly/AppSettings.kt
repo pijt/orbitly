@@ -38,6 +38,18 @@ object AppSettings {
     var hideDuringRecording by mutableStateOf(true)
         private set
 
+    /** Auswahl-Modus beim sofortigen Ziehen des Flow-Buttons (Schlüssel screenpick_enabled). */
+    var screenPickEnabled by mutableStateOf(true)
+        private set
+
+    /** Wartezeit ohne Erkennung bis zum Bereichsmodus in ms (Schlüssel screenpick_dwell_ms). */
+    var screenPickDwellMs by mutableStateOf(ScreenPickLogic.DWELL_DEFAULT_MS)
+        private set
+
+    /** Nachaktions-Leiste nach der Bereichsauswahl (Schlüssel region_post_bar_enabled). Aus = sofort speichern. */
+    var regionPostBarEnabled by mutableStateOf(true)
+        private set
+
     /** Wischen in 8 statt 4 Richtungen (Schlüssel flow_eight_directions). */
     var flowEightDirections by mutableStateOf(false)
         private set
@@ -94,6 +106,8 @@ object AppSettings {
     fun load(context: Context) {
         if (loaded) return
         PrivateAreas.init(context)
+        HideRules.init(context)
+        Forget.purgeOnStart(context)
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         themeMode = runCatching { ThemeMode.valueOf(p.getString("theme", "") ?: "") }
             .getOrDefault(ThemeMode.SYSTEM)
@@ -103,6 +117,7 @@ object AppSettings {
         watermark = p.getBoolean("watermark", false)
         confirmScreenshot = p.getBoolean("confirm_screenshot", false)
         hideDuringRecording = p.getBoolean("hide_during_recording", true)
+        regionPostBarEnabled = p.getBoolean("region_post_bar_enabled", true)
         Gesture.entries.forEach { g ->
             gestureActions[g] = runCatching {
                 GestureAction.valueOf(p.getString("gesture_${g.name}", "") ?: "")
@@ -113,6 +128,8 @@ object AppSettings {
         longPressMs = GestureTuning.clampLongPressMs(p.getInt("flow_long_press_ms", GestureTuning.LONG_PRESS_DEFAULT_MS))
         swipeSensitivity = GestureTuning.clampSensitivity(p.getInt("flow_swipe_sensitivity", GestureTuning.SENSITIVITY_DEFAULT))
         swipeHaptic = p.getBoolean("flow_haptic_swipe", true)
+        screenPickEnabled = p.getBoolean("screenpick_enabled", true)
+        screenPickDwellMs = ScreenPickLogic.clampDwellMs(p.getInt("screenpick_dwell_ms", ScreenPickLogic.DWELL_DEFAULT_MS))
         handwritingEnabled = p.getBoolean("hw_enabled", false)
         userGlyphs.clear()
         userGlyphs.addAll(HandwritingLogic.parse(p.getString("hw_glyphs", "") ?: ""))
@@ -154,6 +171,11 @@ object AppSettings {
         prefs(context).edit().putBoolean("hide_during_recording", value).apply()
     }
 
+    fun setRegionPostBarEnabled(context: Context, value: Boolean) {
+        regionPostBarEnabled = value
+        prefs(context).edit().putBoolean("region_post_bar_enabled", value).apply()
+    }
+
     fun setGestureAction(context: Context, gesture: Gesture, action: GestureAction) {
         gestureActions[gesture] = action
         prefs(context).edit().putString("gesture_${gesture.name}", action.name).apply()
@@ -162,6 +184,16 @@ object AppSettings {
     fun setFlowEightDirections(context: Context, value: Boolean) {
         flowEightDirections = value
         prefs(context).edit().putBoolean("flow_eight_directions", value).apply()
+    }
+
+    fun setScreenPickEnabled(context: Context, value: Boolean) {
+        screenPickEnabled = value
+        prefs(context).edit().putBoolean("screenpick_enabled", value).apply()
+    }
+
+    fun setScreenPickDwellMs(context: Context, value: Int) {
+        screenPickDwellMs = ScreenPickLogic.clampDwellMs(value)
+        prefs(context).edit().putInt("screenpick_dwell_ms", screenPickDwellMs).apply()
     }
 
     fun setDoubleTapMs(context: Context, value: Int) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -89,8 +90,21 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
                 .onFailure { listing = BrowseListing(emptyList(), emptyList()); error = it.message ?: "Ordner nicht lesbar" }
         }
     }
+    val nav = rememberFileNavController(path ?: "")
+    val scrollMemory = remember { FileNavScrollMemory() }
+    val listState = rememberLazyListState()
+    val go: (String?) -> Unit = { p -> path = p; nav.visit(p ?: "") }
+    val goTyped: (String?) -> Unit = { p ->
+        if (p != null && StorageLogic.volumeFor(p, volumes.map { it.path }) == null) {
+            android.widget.Toast.makeText(ctx, "Dieser Pfad liegt auf keinem Speicher.", android.widget.Toast.LENGTH_LONG).show()
+        } else go(p)
+    }
+    LaunchedEffect(path) { path?.let { FileNavRecentFolders.record(ctx, it) } }
+    val firstEntry = listing.folders.firstOrNull() ?: listing.media.firstOrNull()
+    val listReady = path != null && firstEntry != null && FileNavLogic.parent(firstEntry.path) == FileNavLogic.clean(path.orEmpty())
+    FileNavScrollSync(listState, scrollMemory, FileNavLogic.clean(path.orEmpty()), listReady)
     val back: () -> Unit = {
-        if (MediaBrowse.isTop(path, volumes)) onExit() else path = MediaBrowse.parent(path, volumes)
+        if (MediaBrowse.isTop(path, volumes)) onExit() else go(MediaBrowse.parent(path, volumes))
     }
     BackHandler(onBack = back)
 
@@ -98,20 +112,28 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             TextButton(onClick = back) { Text("Zurück") }
             if (listing.media.isNotEmpty()) TextButton(onClick = { countFolder(path); playBrowsedFolder(ctx, listing.media) }) { Text("Ordner abspielen") }
-            MediaBrowse.breadcrumbs(path, volumes).forEach { c ->
-                TextButton(onClick = { path = c.path }) { Text(c.label + " ›") }
-            }
         }
+        FileNavBar(
+            crumbs = MediaBrowse.breadcrumbs(path, volumes).map { FileNavCrumb(it.label, it.path) },
+            currentPath = path.orEmpty(),
+            onNavigate = goTyped,
+            canBack = nav.history.canBack,
+            canForward = nav.history.canForward,
+            onBack = { nav.back()?.let { t -> path = t.ifEmpty { null } } },
+            onForward = { nav.forward()?.let { t -> path = t.ifEmpty { null } } },
+            onUp = if (MediaBrowse.isTop(path, volumes)) null else ({ go(MediaBrowse.parent(path, volumes)) }),
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
         if (error == null && listing.folders.isEmpty() && listing.media.isEmpty()) {
             Text("Keine Ordner oder Medien. Gehe über „Zurück“ oder die Pfadleiste in einen anderen Ordner.", Modifier.padding(16.dp))
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(listing.folders, key = { "d:" + it.path }) { f ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(
                         f.name, style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f).clickable { path = f.path }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.weight(1f).clickable { go(f.path) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                     if (path != null) TextButton(onClick = {
                         scope.launch {

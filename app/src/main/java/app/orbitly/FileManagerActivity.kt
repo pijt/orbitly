@@ -172,20 +172,20 @@ private fun restoreTabsEnabled(c: Context): Boolean = FileSettings.restoreTabs(c
 
 private fun savedTabs(c: Context): Pair<List<FmTab>, Int>? {
     if (!restoreTabsEnabled(c)) return null
-    val raw = fmPrefs(c).getStringSet(OPEN_TABS, null) ?: return null
+    val raw = fmPrefs(c).getStringSet(PrivateMode.scopedKey(OPEN_TABS), null) ?: return null
     // Reihenfolge steckt im Präfix "<index>#"
     val tabs = raw.mapNotNull { e ->
         val i = e.substringBefore('#', "").toIntOrNull() ?: return@mapNotNull null
         FileManagerStateLogic.decodeTab(e.substringAfter('#'))?.let { i to it }
     }.sortedBy { it.first }.map { it.second }
     if (tabs.isEmpty()) return null
-    return tabs to fmPrefs(c).getInt(OPEN_CURRENT, 0).coerceIn(0, tabs.size - 1)
+    return tabs to fmPrefs(c).getInt(PrivateMode.scopedKey(OPEN_CURRENT), 0).coerceIn(0, tabs.size - 1)
 }
 
 private fun saveTabs(c: Context, tabs: List<FmTab>, current: Int) {
     val ok = FileManagerStateLogic.restorable(tabs)
     val set = ok.mapIndexed { i, t -> "$i#" + FileManagerStateLogic.encodeTab(t) }.toSet()
-    fmPrefs(c).edit().putStringSet(OPEN_TABS, set).putInt(OPEN_CURRENT, current.coerceIn(0, (ok.size - 1).coerceAtLeast(0))).apply()
+    fmPrefs(c).edit().putStringSet(PrivateMode.scopedKey(OPEN_TABS), set).putInt(PrivateMode.scopedKey(OPEN_CURRENT), current.coerceIn(0, (ok.size - 1).coerceAtLeast(0))).apply()
 }
 
 private sealed interface FileDialog {
@@ -309,10 +309,17 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     var homeIsStart by rememberSaveable { mutableStateOf(FileHomeLogic.opensHome(startMode)) }
     fun closeHome() { homeOpen = false; homeIsStart = false }
     var tabs by rememberSaveable(stateSaver = TabsSaver) {
-        mutableStateOf(initial?.first ?: listOf(FmTab(false, StorageRoots.startPath(context) ?: LocalFiles.root)))
+        mutableStateOf(
+            FilePrivateLogic.resetTabs(
+                initial?.first ?: listOf(FmTab(false, StorageRoots.startPath(context) ?: LocalFiles.root)),
+                if (PrivateMode.active) emptyList() else PrivateAreas.all(),
+                StorageRoots.startPath(context) ?: LocalFiles.root,
+            ),
+        )
     }
     var current by rememberSaveable { mutableStateOf(initial?.second ?: 0) }
     var reload by remember { mutableIntStateOf(0) }
+    var privateOn by remember { mutableStateOf(PrivateMode.active) }
     var rawItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -325,7 +332,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     val fsVersion = FileSettings.version.intValue
     DisposableEffect(Unit) {
         val l = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key != OPEN_TABS && key != OPEN_CURRENT) settingsTick++
+            if (key?.startsWith(OPEN_TABS) != true && key?.startsWith(OPEN_CURRENT) != true) settingsTick++
         }
         val p = fmPrefs(context)
         p.registerOnSharedPreferenceChangeListener(l)
@@ -406,6 +413,45 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         selected = emptySet()
         closeHome()
     }
+    // Verlauf je Reiter (Zurück/Vor, nur lokal) und Scroll-Position je Ordner; Ordner als „zuletzt besucht“ merken
+    var navHist by remember { mutableStateOf<Map<Int, FileNavHistory>>(emptyMap()) }
+    val navScroll = remember { FileNavScrollMemory() }
+    LaunchedEffect(current, path, local) {
+        if (local) {
+            navHist = navHist + (current to (navHist[current] ?: FileNavHistory()).visit(path))
+            FileNavRecentFolders.record(context, path)
+        } else if (current in navHist) {
+            navHist = navHist - current
+        }
+    }
+    fun navStep(forward: Boolean) {
+        val h = navHist[current] ?: return
+        val n = if (forward) h.forward() else h.back()
+        val target = n.current
+        if (n == h || target == null) return
+        navHist = navHist + (current to n)
+        navigate(target)
+    }
+
+    // Privat-Modus hat gewechselt (Knopf "Beenden" oder Beenden im privaten Bereich): Zustand je Modus neu laden
+    fun syncPrivate() {
+        val now = PrivateMode.active
+        if (now == privateOn) return
+        privateOn = now
+        FileClipboard.init(context)
+        netClip = null
+        val start = StorageRoots.startPath(context) ?: LocalFiles.root
+        val saved = savedTabs(context)
+        val base = saved?.first ?: listOf(FmTab(false, start))
+        tabs = FilePrivateLogic.resetTabs(base, if (now) emptyList() else PrivateAreas.all(), start)
+        current = FilePrivateLogic.clampCurrent(saved?.second ?: 0, tabs.size)
+        selected = emptySet()
+        dialog = null
+        if (!now) FilePrivateStore.clearHistory(context)
+        reload++
+        FileSettings.notifyChanged()
+    }
+    FilePrivateWatch(onChanged = { syncPrivate() })
 
     val allowed = when {
         netMode -> true
@@ -984,6 +1030,11 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         onExtract = if (local) ({ item -> dialog = FileDialog.Extract(item) }) else null,
         onOpenWith = if (local) ({ item -> openVia(context, item.path, chooser = true) }) else null,
         onShare = if (local) ({ list -> shareFiles(context, list) }) else null,
+        onTogglePrivate = if (local && privateOn) ({ item ->
+            if (FilePrivateLogic.isMarked(item.path, PrivateAreas.all())) PrivateAreas.remove(context, item.path)
+            else PrivateAreas.add(context, item.path)
+            reload++
+        }) else null,
     )
 
     BackHandler {
@@ -994,6 +1045,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             up != null -> navigate(up)
             tabs.size > 1 -> {
                 val newCurrent = FileManagerStateLogic.currentAfterClose(current, current, tabs.size)
+                navHist = FileNavLogic.histories(navHist, current)
                 tabs = tabs.toMutableList().also { it.removeAt(current) }
                 current = newCurrent
                 selected = emptySet()
@@ -1010,6 +1062,9 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        if (privateOn) {
+            FilePrivateBar(onLeave = { PrivateMode.leave(); syncPrivate() })
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Dateien",
@@ -1025,6 +1080,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             onSelect = { current = it; selected = emptySet(); closeHome() },
             onClose = { i ->
                 val newCurrent = FileManagerStateLogic.currentAfterClose(current, i, tabs.size)
+                navHist = FileNavLogic.histories(navHist, i)
                 tabs = tabs.toMutableList().also { it.removeAt(i) }
                 current = newCurrent
                 selected = emptySet()
@@ -1223,11 +1279,18 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             return@Column
         }
 
-        FmBreadcrumbBar(
-            root = source.root,
-            path = path,
-            onNavigate = { navigate(it) },
-            rootLabel = if (local) StorageRoots.label(source.root) else "Speicher",
+        val navH = navHist[current]
+        FileNavBar(
+            crumbs = FileNavLogic.crumbs(source.root, path, if (local) StorageRoots.label(source.root) else "Speicher"),
+            currentPath = path,
+            onNavigate = { target -> target?.let { navigate(it) } },
+            canBack = local && navH?.canBack == true,
+            canForward = local && navH?.canForward == true,
+            onBack = { navStep(forward = false) },
+            onForward = { navStep(forward = true) },
+            onUp = FileManagerStateLogic.parent(source.root, path)?.let { up -> val goUp: () -> Unit = { navigate(up) }; goUp },
+            allowTyping = !netMode,
+            showJumps = local,
         )
 
         if (selected.isEmpty()) {
@@ -1278,6 +1341,8 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             },
             modifier = Modifier.weight(1f),
             thumbs = local,
+            navMemory = navScroll,
+            navKey = path,
             onSelectionChange = { selected = it },
             extraInfo = { f -> if (sort.key == FmSortKey.SIMILARITY || (chainOn && chain.any { it.key == FmSortKey.SIMILARITY })) FmSortExt.similarityText(extScores[f.path]) else null },
         )

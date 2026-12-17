@@ -347,6 +347,7 @@ private fun SettingsSectionBody(
             }
             SettingsSection.BACKUP -> {
             BackupPanel()
+            ForgetSettingsPanel()
             }
         }
     }

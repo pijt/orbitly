@@ -81,7 +81,7 @@ class PrivateHomeActivity : ComponentActivity() {
         setContent {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    PrivateHomeScreen(onLeave = { PrivateBrowser.wipe(); PrivateMode.leave(); finish() })
+                    PrivateHomeScreen(onLeave = { PrivateBrowser.wipe(); PrivateMode.leave(); Forget.purgeOnLeave(applicationContext); finish() })
                 }
             }
         }
@@ -160,6 +160,7 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 8.dp),
             ) { Text("Ordner hinzufügen") }
         }
+        item(key = "hide-rules") { HideRulesPanel() }
         item(key = "icon") {
             Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

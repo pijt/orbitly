@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 
 /** Abschnitte der Gesten-Einstellungen (Sprungziele und Suchbegriffe). */
 val GestureSettingsGroups = listOf(
-    SettingsGroup("belegung", "Belegung", listOf("wischen", "tippen", "doppeltippen", "richtung", "aktion", "empfohlen", "8 richtungen", "bedienungshilfe")),
+    SettingsGroup("belegung", "Belegung", listOf("wischen", "tippen", "doppeltippen", "richtung", "aktion", "empfohlen", "8 richtungen", "bedienungshilfe", "auswahl-modus", "ziehen", "bereich")),
     SettingsGroup("zeiten", "Zeiten und Empfindlichkeit", listOf("halte-dauer", "halten", "wartezeit", "doppeltipp-intervall", "wisch-empfindlichkeit", "zurücksetzen")),
     SettingsGroup("handschrift", "Handschrift", listOf("handschrift", "zeichen", "kreis", "haken", "buchstaben", "aufnehmen", "zeichnen")),
 )
@@ -47,6 +47,17 @@ fun GestureSettingsSection(jumpTo: String? = null) {
             onCheckedChange = { AppSettings.setFlowEightDirections(context, it) },
         )
     }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Auswahl-Modus beim Ziehen", Modifier.weight(1f))
+        Switch(
+            checked = AppSettings.screenPickEnabled,
+            onCheckedChange = { AppSettings.setScreenPickEnabled(context, it) },
+        )
+    }
+    Text(
+        "Sofort ziehen wählt Bild, Text oder einen Bereich auf dem Bildschirm (nur bei Richtungen ohne belegte Wischgeste). Zum Verschieben erst halten, dann ziehen.",
+        style = MaterialTheme.typography.bodySmall,
+    )
     val assigned = Gesture.entries.associateWith { AppSettings.actionFor(it) }
     Text(
         GestureTuning.dragHint(AppSettings.actionFor(Gesture.LONG_PRESS)),

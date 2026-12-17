@@ -29,6 +29,7 @@ object PrivateMode {
         e.apply()
         app.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE).edit().remove("fm_recent_files_priv").apply()
         for (scope in listOf("video", "music", "gallery", "files")) app.deleteSharedPreferences("usage_${scope}_priv")
+        FilePrivateStore.clearHistory(app)
     }
 
     const val PRIVATE_POS = "player_ppos_"
@@ -109,6 +110,12 @@ object PrivateAreas {
         val primary = android.os.Environment.getExternalStorageDirectory().absolutePath
         relKeys = list.mapNotNull { PrivateLogic.relativeKey(it, primary) }
     }
+
+    /** Liegt [path] in einem privaten Ordner? Unabhängig vom Privat-Modus (für das Vergessen). */
+    fun coversPath(path: String): Boolean = cached.any { PrivateLogic.inside(path, it) }
+
+    /** Wie [coversPath], aber für MediaStore-Ordnerschlüssel; unabhängig vom Privat-Modus. */
+    fun coversKey(folderKey: String): Boolean = PrivateLogic.hiddenByKey(folderKey, relKeys)
 
     /** Im Normalbetrieb: liegt [path] in einem privaten Ordner? Im Privat-Modus nie. */
     fun isHidden(path: String): Boolean = !PrivateMode.active && cached.any { PrivateLogic.inside(path, it) }

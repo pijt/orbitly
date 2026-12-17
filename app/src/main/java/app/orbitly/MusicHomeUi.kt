@@ -202,8 +202,13 @@ fun MusicHomeScreen() {
     val searching = MusicLogic.showsSearchResults(query)
     val openGroup = groups.firstOrNull { it.key == openKey }
 
-    BackHandler(enabled = openKey != null || searching) {
-        if (searching) query = "" else openKey = null
+    BackHandler(enabled = openKey != null || searching || view != MusicView.RECENT) {
+        when (AppNavLogic.backStep(selecting = false, searching = searching, inSublevel = openKey != null, onStartView = view == MusicView.RECENT)) {
+            AppNavBackStep.LEAVE_SEARCH -> query = ""
+            AppNavBackStep.LEAVE_SUBLEVEL -> openKey = null
+            AppNavBackStep.TO_START_VIEW -> viewName = MusicView.RECENT.name
+            else -> Unit
+        }
     }
 
     val setSort: (MusicSort) -> Unit = { s -> sort = s; prefs.sort = s }
@@ -218,6 +223,7 @@ fun MusicHomeScreen() {
                 "Musik", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f).semantics { heading() }.privateEntry(androidx.compose.ui.platform.LocalContext.current),
             )
+            AppNavMoreApps(current = AppTarget.MUSIC_PLAYER)
             TextButton(
                 onClick = { showOptions = true },
                 modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp),
@@ -249,7 +255,14 @@ fun MusicHomeScreen() {
             }
         }
 
-        Column(Modifier.weight(1f)) {
+        val swipeViews = MusicView.entries
+        Column(
+            Modifier.weight(1f).appNavSwipe(
+                enabled = granted && !searching && openKey == null,
+                onPrev = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, -1)?.let { viewName = swipeViews[it].name; query = "" } },
+                onNext = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, 1)?.let { viewName = swipeViews[it].name; query = "" } },
+            )
+        ) {
             when {
                 !granted -> MusicPermissionHint(denied, onAllow = { launcher.launch(musicPermission()) }, onSettings = {
                     ctx.startActivity(

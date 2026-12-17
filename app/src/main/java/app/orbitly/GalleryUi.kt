@@ -122,8 +122,13 @@ fun GalleryScreen(
         if (albumKey != null && albums.none { it.key == albumKey }) albumKey = null
     }
 
-    BackHandler(enabled = selecting || albumKey != null) {
-        if (selecting) selected = emptySet() else albumKey = null
+    BackHandler(enabled = selecting || albumKey != null || view != startView) {
+        when (AppNavLogic.backStep(selecting = selecting, searching = false, inSublevel = albumKey != null, onStartView = view == startView)) {
+            AppNavBackStep.END_SELECTION -> selected = emptySet()
+            AppNavBackStep.LEAVE_SUBLEVEL -> albumKey = null
+            AppNavBackStep.TO_START_VIEW -> viewName = startView.name
+            else -> Unit
+        }
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -178,6 +183,7 @@ fun GalleryScreen(
                         maxLines = 1,
                     )
                     if (view != GalleryView.RECENT) SortButton(sort = sort, open = sortMenu, onOpenChange = { sortMenu = it }, onSortChange = onSortChange)
+                    AppNavMoreApps(current = AppTarget.GALLERY)
                     Box {
                         BarButton(
                             text = "Optionen",
@@ -239,6 +245,14 @@ fun GalleryScreen(
 
         // --- Inhalt ---
         val shown = if (inAlbumList) null else visible
+        val swipeViews = GalleryView.values()
+        Box(
+            Modifier.fillMaxSize().appNavSwipe(
+                enabled = !selecting && albumKey == null,
+                onPrev = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, -1)?.let { viewName = swipeViews[it].name } },
+                onNext = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, 1)?.let { viewName = swipeViews[it].name } },
+            )
+        ) {
         when {
             loading && media.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.semantics { contentDescription = "Lädt" })
@@ -310,6 +324,7 @@ fun GalleryScreen(
                     }
                 }
             }
+        }
         }
     }
 

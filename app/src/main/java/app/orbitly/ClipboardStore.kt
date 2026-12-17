@@ -90,6 +90,18 @@ object ClipboardStore {
             appContext = context.applicationContext
             helper = Helper(context.applicationContext)
         }
+        HideRules.init(context)
+    }
+
+    /** Vergessen: löscht alle Einträge (auch angeheftete), die zu einer Sichtbarkeitsregel gehören. Gibt die Anzahl zurück. */
+    fun purgeHidden(): Int {
+        val db = helper?.writableDatabase ?: return 0
+        val ids = db.query("clips", arrayOf("id", "text"), null, null, null, null, null).use { c ->
+            buildList { while (c.moveToNext()) if (HideRules.matchesClipRaw(c.getString(1).orEmpty())) add(c.getLong(0)) }
+        }
+        for (id in ids) db.delete("clips", "id = ?", arrayOf(id.toString()))
+        if (ids.isNotEmpty()) version++
+        return ids.size
     }
 
     /** Speichert im Hintergrund-Thread (für Aufrufe vom Hauptthread). */
@@ -182,7 +194,7 @@ object ClipboardStore {
             val pinnedCol = it.getColumnIndexOrThrow("pinned")
             while (it.moveToNext() && result.size < limit) {
                 val text = it.getString(textCol)
-                if (ClipboardSearch.matches(text, terms)) {
+                if (!HideRules.isHiddenClip(text) && ClipboardSearch.matches(text, terms)) {
                     result.add(ClipEntry(it.getLong(idCol), text, it.getLong(createdCol), it.getInt(pinnedCol) != 0))
                 }
             }

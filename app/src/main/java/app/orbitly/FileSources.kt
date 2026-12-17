@@ -33,7 +33,7 @@ object LocalFiles : FileSource {
                     "Ordner nicht lesbar"
                 },
             )
-        files.filter { !PrivateAreas.isHidden(it.absolutePath) }.map {
+        files.filter { !HideRules.isHiddenPath(it.absolutePath) }.map {
             FileItem(
                 it.name, it.absolutePath, it.isDirectory, if (it.isDirectory) 0L else it.length(), it.lastModified(),
                 isLink = runCatching { java.nio.file.Files.isSymbolicLink(it.toPath()) }.getOrDefault(false),
@@ -131,6 +131,7 @@ object ShizukuFiles : FileSource {
         if (code == 3) return Result.failure(IOException("Ordner nicht lesbar (auch nicht über Shizuku)"))
         if (code != 0) return Result.failure(IOException(output.take(120).ifBlank { "Fehler $code" }))
         val items = output.lines().mapNotNull { parseListLine(it) }
+            .filterNot { HideRules.isHiddenPath(it.path) }
             .sortedWith(compareByDescending<FileItem> { it.isDir }.thenBy { it.name.lowercase() })
         return Result.success(items)
     }

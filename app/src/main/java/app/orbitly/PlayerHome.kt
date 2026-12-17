@@ -166,7 +166,11 @@ class PlayerRecents(context: Context) {
 
     private val recentKey: String = PrivateMode.scopedKey("recent")
 
+    private val appContext: Context = context.applicationContext
+
+    /** Im Normalbetrieb ohne Einträge, die zu einer Sichtbarkeitsregel gehören. */
     fun load(): List<RecentItem> = PlayerHomeLogic.decode(p.getString(recentKey, null))
+        .filterNot { item -> HideRules.isHiddenUri(appContext, item.uri, item.title) }
 
     fun record(item: RecentItem) {
         // Bekannte Dauer eines schon gemerkten Eintrags nicht durch 0 überschreiben.

@@ -80,6 +80,7 @@ class UsageStore(context: Context, scope: String) {
     private val p = context.applicationContext.getSharedPreferences(PrivateMode.scopedKey("usage_$scope"), Context.MODE_PRIVATE)
 
     fun all(): List<UsageEntry> = UsageLogic.decode(p.getString("entries", null))
+        .filterNot { HideRules.isHiddenUsage(it.key, it.label, it.kind) }
 
     fun hit(key: String, label: String, kind: String) {
         if (key.isBlank()) return
