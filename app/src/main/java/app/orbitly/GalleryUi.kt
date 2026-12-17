@@ -433,6 +433,7 @@ private fun MediaCell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumCell(album: GalleryAlbum, onClick: () -> Unit) {
     Column(
