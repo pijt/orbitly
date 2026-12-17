@@ -81,7 +81,7 @@ class PrivateHomeActivity : ComponentActivity() {
         setContent {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    PrivateHomeScreen(onLeave = { PrivateMode.leave(); finish() })
+                    PrivateHomeScreen(onLeave = { PrivateBrowser.wipe(); PrivateMode.leave(); finish() })
                 }
             }
         }
@@ -191,7 +191,7 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
             title = { Text("Privaten Verlauf löschen?") },
             text = { Text("Zuletzt gespielt, Fortsetz-Positionen, Meistgenutzt und zuletzt geöffnete Dateien des Privat-Modus werden gelöscht.") },
             confirmButton = {
-                TextButton(onClick = { PrivateMode.clearHistory(ctx); confirmClear = false }) { Text("Löschen") }
+                TextButton(onClick = { PrivateMode.clearHistory(ctx); PrivateBrowser.wipe(); confirmClear = false }) { Text("Löschen") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Abbrechen") } },
         )

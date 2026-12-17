@@ -78,7 +78,7 @@ class BrowserTab(
     private val controller: BrowserController,
     private var started: Boolean = false,
 ) {
-    val webView: WebView = WebView(context)
+    val webView: WebView = WebView(context).also { PrivateBrowser.apply(it, context) }
 
     var currentUrl by mutableStateOf("")
         private set

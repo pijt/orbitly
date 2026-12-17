@@ -48,8 +48,9 @@ class GalleryPrefs(context: Context) {
 object GalleryStore {
     /** Liest Bilder und Videos. Ohne Medienrecht kommt eine leere Liste (die Oberfläche fragt das Recht ab). */
     fun query(resolver: ContentResolver): List<GalleryItem> =
-        queryTable(resolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isImage = true) +
-            queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isImage = false)
+        (queryTable(resolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, isImage = true) +
+            queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isImage = false))
+            .filterNot { PrivateAreas.isHiddenKey(it.entry.folderKey) }
 
     private fun queryTable(resolver: ContentResolver, table: Uri, isImage: Boolean): List<GalleryItem> {
         // DURATION nur bei Videos abfragen (die Bilder-Tabelle hat die Spalte nicht sicher).

@@ -17,13 +17,18 @@ object BrowserStore {
         private set
 
     private var helper: Helper? = null
+    private var privHelper: Helper? = null
+
+    /** Im Privat-Modus eine getrennte Datenbank (eigener Verlauf und eigene Lesezeichen). */
+    private fun h(): Helper? = if (PrivateMode.active) privHelper else helper
 
     fun init(context: Context) {
-        if (helper == null) helper = Helper(context.applicationContext)
+        if (helper == null) helper = Helper(context.applicationContext, "browser.db")
+        if (privHelper == null) privHelper = Helper(context.applicationContext, "browser_priv.db")
     }
 
     fun addBookmark(title: String, url: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.delete("bookmarks", "url = ?", arrayOf(url))
         db.insert("bookmarks", null, values(title, url))
         version++
@@ -31,34 +36,34 @@ object BrowserStore {
 
     /** Neues Lesezeichen in einem Ordner ("" = ohne Ordner). */
     fun addBookmarkIn(title: String, url: String, folder: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.delete("bookmarks", "url = ?", arrayOf(url))
         db.insert("bookmarks", null, values(title, url).apply { put("folder", folder.trim()) })
         version++
     }
 
     fun renameBookmark(id: Long, title: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.update("bookmarks", ContentValues().apply { put("title", title.trim()) }, "id = ?", arrayOf(id.toString()))
         version++
     }
 
     fun setBookmarkFolder(id: Long, folder: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.update("bookmarks", ContentValues().apply { put("folder", folder.trim()) }, "id = ?", arrayOf(id.toString()))
         version++
     }
 
     /** Alle vorhandenen Lesezeichen-Ordner (ohne leeren), alphabetisch. */
     fun bookmarkFolders(): List<String> {
-        val db = helper?.readableDatabase ?: return emptyList()
+        val db = h()?.readableDatabase ?: return emptyList()
         return db.query(true, "bookmarks", arrayOf("folder"), "folder != ''", null, null, null, "folder ASC", null)
             .use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
     }
 
     /** Verlauf komplett löschen (nur auf ausdrücklichen Wunsch des Nutzers). */
     fun clearHistory() {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.delete("history", null, null)
         version++
     }
@@ -72,7 +77,7 @@ object BrowserStore {
 
     /** Importiert Lesezeichen aus einer HTML-Datei (Netscape-Format); liefert die Anzahl neuer Einträge. */
     fun importBookmarksHtml(html: String): Int {
-        val db = helper?.writableDatabase ?: return 0
+        val db = h()?.writableDatabase ?: return 0
         var n = 0
         for (b in BookmarkHtml.parse(html)) {
             if (isBookmarked(b.url)) continue
@@ -86,19 +91,19 @@ object BrowserStore {
     fun exportBookmarksHtml(): String = BookmarkHtml.build(bookmarks("").map { Triple(it.title, it.url, it.folder) })
 
     fun removeBookmark(url: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.delete("bookmarks", "url = ?", arrayOf(url))
         version++
     }
 
     fun isBookmarked(url: String): Boolean {
         if (url.isBlank()) return false
-        val db = helper?.readableDatabase ?: return false
+        val db = h()?.readableDatabase ?: return false
         return db.query("bookmarks", arrayOf("id"), "url = ?", arrayOf(url), null, null, null, "1").use { it.moveToFirst() }
     }
 
     fun addHistory(title: String, url: String) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         val last = db.query("history", arrayOf("id", "url"), null, null, null, null, "id DESC", "1").use {
             if (it.moveToFirst()) it.getLong(0) to it.getString(1) else null
         }
@@ -111,7 +116,7 @@ object BrowserStore {
     }
 
     fun deleteHistory(id: Long) {
-        val db = helper?.writableDatabase ?: return
+        val db = h()?.writableDatabase ?: return
         db.delete("history", "id = ?", arrayOf(id.toString()))
         version++
     }
@@ -127,7 +132,7 @@ object BrowserStore {
     }
 
     private fun list(table: String, filter: String, limit: Int): List<BrowserEntry> {
-        val db = helper?.readableDatabase ?: return emptyList()
+        val db = h()?.readableDatabase ?: return emptyList()
         val cursor = if (filter.isBlank()) {
             db.query(table, null, null, null, null, null, "time DESC, id DESC", limit.toString())
         } else {
@@ -152,7 +157,7 @@ object BrowserStore {
         return result
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "browser.db", null, 2) {
+    private class Helper(context: Context, name: String) : SQLiteOpenHelper(context, name, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             for (table in listOf("bookmarks", "history")) {
                 db.execSQL(

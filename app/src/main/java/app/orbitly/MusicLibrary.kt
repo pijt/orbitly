@@ -267,6 +267,6 @@ object MusicQuery {
         } catch (e: SecurityException) {
             // Recht fehlt: leere Liste, die Oberfläche fragt das Recht ab.
         }
-        return out
+        return out.filterNot { PrivateAreas.isHiddenKey(it.folderKey) }
     }
 }

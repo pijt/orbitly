@@ -211,8 +211,9 @@ object MediaLibrary {
 
     /** Liest Videos und Audio aus dem MediaStore. Benötigt Medienrechte (READ_MEDIA_VIDEO/AUDIO bzw. READ_EXTERNAL_STORAGE). */
     fun query(resolver: ContentResolver): List<MediaEntry> =
-        queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) +
-            queryTable(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, false)
+        (queryTable(resolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true) +
+            queryTable(resolver, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, false))
+            .filterNot { PrivateAreas.isHiddenKey(it.folderKey) }
 
     private fun queryTable(resolver: ContentResolver, table: Uri, video: Boolean): List<MediaEntry> {
         val projection = (listOf(
