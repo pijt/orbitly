@@ -99,6 +99,8 @@ fun GalleryScreen(
 ) {
     var viewName by rememberSaveable { mutableStateOf(startView.name) }
     var albumKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val usageCtx = androidx.compose.ui.platform.LocalContext.current
+    val usage = remember { UsageStore(usageCtx, "gallery") }
     var selected by rememberSaveable(stateSaver = SetSaver) { mutableStateOf(emptySet<String>()) }
     var confirmDelete by remember { mutableStateOf<List<GalleryItem>?>(null) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -274,8 +276,21 @@ fun GalleryScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (inAlbumList) {
+                            val topAlbums = usage.top(8, "ALBUM").filter { u -> albums.any { it.key == u.key } }
+                            if (topAlbums.isNotEmpty()) {
+                                item(key = "top-albums", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    MediaRow(title = "Meistgenutzt", items = topAlbums, key = { u -> "u:" + u.key }) { u ->
+                                        UsageTile(
+                                            icon = "\uD83D\uDDBC",
+                                            label = u.label,
+                                            count = u.count,
+                                            onClick = { usage.hit(u.key, u.label, "ALBUM"); albumKey = u.key },
+                                        )
+                                    }
+                                }
+                            }
                             items(albums, key = { it.key }) { album ->
-                                AlbumCell(album = album, onClick = { albumKey = album.key })
+                                AlbumCell(album = album, onClick = { usage.hit(album.key, album.name, "ALBUM"); albumKey = album.key })
                             }
                         } else {
                             items(visible, key = { it.uri }) { item ->
