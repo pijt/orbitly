@@ -694,6 +694,7 @@ private fun PlayerScreen(
     val doubleTap = remember(settingsTick) { PlayerSettings.doubleTapAction(context) }
     // Lang drücken = zeitweise 2-faches Tempo; gemerkt wird das vorherige Tempo.
     var fastRestore by remember { mutableStateOf<Float?>(null) }
+    var fastNow by remember { mutableStateOf(PlayerKeyLogic.FAST_SPEED) }
     var boostNow by remember { mutableIntStateOf(initialBoost) }
     // Schlaf-Timer und A-B-Schleife laufen unabhängig von der Steuerleiste.
     val features = remember { PlayerFeatureState() }
@@ -795,8 +796,9 @@ private fun PlayerScreen(
                         onLongPress = {
                             if (!locked && fastRestore == null) {
                                 fastRestore = engine.speed
-                                engine.speed = PlayerKeyLogic.FAST_SPEED
-                                hud = PlayerHudState(HudKind.INFO, "2× Tempo"); hudTick++
+                                fastNow = PlayerKeyLogic.FAST_SPEED
+                                engine.speed = fastNow
+                                hud = null
                             }
                         },
                         onTap = { controls = !controls },
@@ -850,6 +852,9 @@ private fun PlayerScreen(
                         )
                         var brightChanged: Float? = null
                         var seekTo = startPos
+                        var fastTracking = false
+                        var fastBase = 0f
+                        var fastDx = 0f
                         do {
                             val ev = awaitPointerEvent(PointerEventPass.Main)
                             val pressed = ev.changes.count { it.pressed }
@@ -864,6 +869,15 @@ private fun PlayerScreen(
                                 ev.changes.forEach { it.consume() }
                             } else if (!zooming && pressed == 1) {
                                 val c = ev.changes.first { it.pressed }
+                                if (fastRestore != null) {
+                                    // Langes Drücken aktiv: Wischen links/rechts ändert das Tempo (0,2x..8x)
+                                    if (!fastTracking) { fastTracking = true; fastBase = fastNow; fastDx = 0f }
+                                    fastDx += c.positionChange().x
+                                    fastNow = FastSpeedMath.afterSwipe(fastBase, fastDx, w)
+                                    engine.speed = fastNow
+                                    c.consume()
+                                    continue
+                                }
                                 if (zoom > 1.01f) {
                                     // gezoomt: Ein-Finger-Ziehen verschiebt das Bild
                                     val d = c.positionChange()
@@ -919,6 +933,7 @@ private fun PlayerScreen(
         )
 
         if (!inPip) PlayerHudOverlay(hud, Modifier.align(Alignment.Center))
+        if (!inPip && fastRestore != null) FastSpeedBar(fastNow, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp))
 
         if (controls && !inPip) {
             Box(

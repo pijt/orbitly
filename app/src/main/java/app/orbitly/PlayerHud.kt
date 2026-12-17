@@ -2,6 +2,9 @@ package app.orbitly
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -193,5 +196,61 @@ fun PlayerHudOverlay(state: PlayerHudState?, modifier: Modifier = Modifier) {
         state.fraction?.let {
             LinearProgressIndicator(progress = { it }, modifier = Modifier.padding(top = 8.dp).width(140.dp))
         }
+    }
+}
+
+/** Reine Logik: Tempo beim langen Drücken per Wischen links/rechts (0,2x bis 8x, stufenlos). */
+object FastSpeedMath {
+    const val MIN = 0.2f
+    const val MAX = 8f
+    /** Markierungen auf der Leiste. */
+    val TICKS = listOf(0.5f, 1f, 2f, 4f)
+
+    private val range = kotlin.math.ln(MAX / MIN)
+
+    /** Tempo nach [dx] Pixeln Wischen ab [start]; die ganze Breite [width] überstreicht den gesamten Bereich. Rechts = schneller. */
+    fun afterSwipe(start: Float, dx: Float, width: Float): Float {
+        if (width <= 0f) return start.coerceIn(MIN, MAX)
+        val v = start.coerceIn(MIN, MAX) * kotlin.math.exp(dx / width * range)
+        return round(v)
+    }
+
+    /** Auf 0,05 genau (unter 1x) bzw. 0,1 genau, begrenzt auf [MIN]..[MAX]. */
+    fun round(v: Float): Float {
+        val step = if (v < 1f) 0.05f else 0.1f
+        return ((v / step).roundToInt() * step).coerceIn(MIN, MAX)
+    }
+
+    /** Position 0..1 auf der Leiste (logarithmisch). */
+    fun fraction(speed: Float): Float =
+        (kotlin.math.ln(speed.coerceIn(MIN, MAX) / MIN) / range).coerceIn(0f, 1f)
+}
+
+/** Leiste oben beim langen Drücken: Bereich 0,2x..8x, Markierungen, aktueller Wert und "Tempo". */
+@Composable
+fun FastSpeedBar(speed: Float, modifier: Modifier = Modifier) {
+    val accent = Color(0xFF3D8BFF)
+    Column(
+        modifier
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .background(Color(0xCC1E1612), RoundedCornerShape(28.dp))
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("0,2x", color = Color.White)
+            androidx.compose.foundation.Canvas(
+                Modifier.padding(horizontal = 12.dp).width(220.dp).height(24.dp)
+            ) {
+                val cy = size.height / 2
+                drawLine(Color(0x66FFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 8f)
+                FastSpeedMath.TICKS.forEach { tk ->
+                    drawCircle(Color.White, 5f, Offset(size.width * FastSpeedMath.fraction(tk), cy))
+                }
+                drawCircle(accent, 12f, Offset(size.width * FastSpeedMath.fraction(speed), cy))
+            }
+            Text("8x", color = accent)
+        }
+        Text("Tempo ${PlayerHudLogic.formatSpeed(speed)}", color = Color.White, modifier = Modifier.padding(top = 4.dp))
     }
 }
