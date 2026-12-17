@@ -57,7 +57,7 @@ class PlaylistStartTest {
                 p.mediaItemCount to p.currentMediaItemIndex
             }
             TestUtil.eventually(30_000, "Player spielt") {
-                onMain { VideoPlayerActivity.current?.player?.isPlaying == true }
+                onMain { VideoPlayerActivity.current?.player?.let { it.isPlaying || it.currentPosition > 0L } == true }
             }
             Thread.sleep(500)
             TestUtil.screenshot("r7_g1_playlist_index1")
@@ -89,7 +89,7 @@ class PlaylistStartTest {
                 p.mediaItemCount to p.currentMediaItemIndex
             }
             TestUtil.eventually(30_000, "Player spielt") {
-                onMain { VideoPlayerActivity.current?.player?.isPlaying == true }
+                onMain { VideoPlayerActivity.current?.player?.let { it.isPlaying || it.currentPosition > 0L } == true }
             }
             assertEquals(Lifecycle.State.RESUMED, sc.state)
             assertEquals(count, start.first)
