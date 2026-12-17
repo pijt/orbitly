@@ -1,0 +1,53 @@
+package app.orbitly
+
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+
+/**
+ * Unsichtbare Activity, die Android nach der Erlaubnis für die Bildschirmaufnahme fragt
+ * und danach den CaptureService startet. Wird aus der App und aus dem schwebenden Button heraus geöffnet.
+ */
+class CaptureRequestActivity : ComponentActivity() {
+
+    companion object {
+        /** Mit diesem Extra fragt die Activity nur nach der Mikrofon-Erlaubnis (für Ton in der Aufnahme). */
+        const val EXTRA_ASK_MIC = "ask_mic"
+    }
+
+    private val micLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        finish()
+    }
+
+    private val launcher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            val intent = Intent(this, CaptureService::class.java)
+                .putExtra(CaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                .putExtra(CaptureService.EXTRA_DATA, data)
+            ContextCompat.startForegroundService(this, intent)
+        }
+        finish()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra(EXTRA_ASK_MIC, false)) {
+            if (savedInstanceState == null) micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (CaptureService.instance != null) {
+            finish()
+            return
+        }
+        if (savedInstanceState == null) {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            launcher.launch(manager.createScreenCaptureIntent())
+        }
+    }
+}

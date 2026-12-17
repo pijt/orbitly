@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Orbitly</string>
+    <string name="a11y_service_label">Orbitly Bedienungshilfe</string>
+    <string name="a11y_service_description">Führt die Aktionen aus, die du den Gesten des schwebenden Buttons zugeordnet hast (zum Beispiel Zurück, Home, Übersicht, Schnelleinstellungen), wischt für lange Screenshots über den Bildschirm und blendet den Button auf Berechtigungsseiten aus. Nur wenn du die Geste „Text auswählen“ auslöst, wird der sichtbare Text der Apps gelesen, um ihn dir zum Kopieren anzubieten. Er wird nicht gespeichert oder gesendet. Sonst wird nur der Name der gerade geöffneten App ausgewertet.</string>
+    <string name="download_with_app">Mit Orbitly herunterladen</string>
+    <string name="viewer_label">Orbitly Betrachter</string>
+    <string name="editor_label">Komprimieren / Schneiden (Orbitly)</string>
+</resources>

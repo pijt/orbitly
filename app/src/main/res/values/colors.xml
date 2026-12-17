@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1E6FD9</color>
+    <color name="ic_player_background">#2E7D32</color>
+    <color name="ic_files_background">#F9A825</color>
+    <color name="ic_gallery_background">#6A1B9A</color>
+    <color name="ic_music_background">#C62828</color>
+</resources>

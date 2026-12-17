@@ -1,0 +1,1137 @@
+package app.orbitly
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.Settings
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/** Reine Logik des Flow-Buttons (ohne Android, testbar). */
+object FlowButtonLogic {
+    /** Wisch-Mindestweg: der Regler wirkt voll, aber nie unter dem Touch-Slop. */
+    fun swipeMin(touchSlopPx: Int, thresholdPx: Float): Float = maxOf(touchSlopPx.toFloat(), thresholdPx)
+
+    /**
+     * Versatz für weitere Fenster: das erste (index 0) bleibt an (x, y), jedes weitere
+     * wird um index * stepPx nach rechts unten versetzt und in den Bildschirm geklemmt.
+     */
+    fun cascade(x: Int, y: Int, w: Int, h: Int, index: Int, stepPx: Int, screenW: Int, screenH: Int): Pair<Int, Int> {
+        val off = max(0, index) * stepPx
+        return (x + off).coerceIn(0, max(0, screenW - w)) to (y + off).coerceIn(0, max(0, screenH - h))
+    }
+}
+
+/** Fenster-Container, der Zurück (Taste/Geste) abfängt. */
+private class BackCatcher(context: android.content.Context, private val onBack: () -> Boolean) : FrameLayout(context) {
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP && onBack()) return true
+            if (event.action == KeyEvent.ACTION_DOWN) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+/**
+ * Kategorie 1: Overlay.
+ * Schwebender Button über allen Apps, schwebendes Hauptfenster mit Kopfzeile,
+ * automatisches Ausblenden (gesteuert vom FloatAccessibilityService), Themes.
+ */
+class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner {
+
+    companion object {
+        const val ACTION_STOP = "app.orbitly.action.STOP"
+
+        /** Per startService senden: Flow-/Fenster-Einstellungen sofort neu einlesen. */
+        const val ACTION_REFRESH_FLOW = "app.orbitly.action.REFRESH_FLOW"
+        private const val PREFS_FILE = "orbitly_prefs"
+        private const val MAX_WINDOWS = 6
+        private const val CHANNEL_ID = "overlay"
+        private const val NOTIFICATION_ID = 1
+
+        @Volatile
+        var instance: OverlayService? = null
+            private set
+    }
+
+    // --- Lifecycle-Besitzer, damit ComposeView außerhalb einer Activity funktioniert ---
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val savedStateController = SavedStateRegistryController.create(this)
+    private val store = ViewModelStore()
+
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
+    override val viewModelStore: ViewModelStore get() = store
+
+    private lateinit var wm: WindowManager
+
+    private var buttonView: View? = null
+
+    /** Ein offenes Hauptfenster samt eigenem Zustand (hinterstes zuerst, wie WindowFrame.registry). */
+    private class Win(
+        val frame: WindowFrame,
+        val params: WindowManager.LayoutParams,
+    ) {
+        var fullscreen by mutableStateOf(false)
+    }
+
+    private val windows = mutableListOf<Win>()
+    private var buttonSizeDp by mutableStateOf(FlowDock.DEFAULT_SIZE_DP)
+    private var buttonShape by mutableStateOf(FlowShape.CIRCLE)
+    private var buttonSymbol by mutableStateOf(FlowSymbol.DOT)
+    private var hiddenByKeyboard = false
+    private var destroyed = false
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != null && (key.startsWith("flow_") || key.startsWith("win_") || key == "accent")) {
+            handler.post { if (!destroyed) refreshFlowSettings() }
+        }
+    }
+    private var hiddenByRule = false
+    private var hiddenForCapture = false
+    private var hiddenForRecording = false
+    private var clipboardWatcher: ClipboardWatcher? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    override fun onCreate() {
+        super.onCreate()
+        savedStateController.performAttach()
+        savedStateController.performRestore(null)
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+
+        AppSettings.load(this)
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+        createChannel()
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(),
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+        )
+
+        if (!Settings.canDrawOverlays(this)) {
+            overlayDenied()
+            stopSelf()
+            return
+        }
+
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        if (!addButton()) {
+            stopSelf()
+            return
+        }
+        ClipboardStore.init(this)
+        clipboardWatcher = ClipboardWatcher(this, wm, handler).also { it.start() }
+        getSharedPreferences(PREFS_FILE, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
+        instance = this
+        OverlayBus.running = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_REFRESH_FLOW && buttonView != null) refreshFlowSettings()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        destroyed = true
+        snapAnimator?.cancel()
+        instance = null
+        OverlayBus.running = false
+        runCatching {
+            getSharedPreferences(PREFS_FILE, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        }
+        handler.removeCallbacksAndMessages(null)
+        pendingTap = null
+        runCatching { picker?.dismiss() }
+        picker = null
+        runCatching { OcrEngine.release() }
+        runCatching { FlowMenu.dismiss() }
+        clipboardWatcher?.stop()
+        clipboardWatcher = null
+        closeAllWindows()
+        browser?.destroy()
+        browser = null
+        if (::wm.isInitialized) buttonView?.let { runCatching { wm.removeView(it) } }
+        buttonView = null
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        store.clear()
+        super.onDestroy()
+    }
+
+    /** Wird vom FloatAccessibilityService aufgerufen (Hauptthread). */
+    fun setHiddenByRule(hidden: Boolean) {
+        if (destroyed || hiddenByRule == hidden) return
+        hiddenByRule = hidden
+        applyVisibility()
+    }
+
+    private fun applyVisibility() {
+        if (destroyed) return
+        val v = if (hiddenByRule || hiddenForCapture || hiddenForRecording) View.GONE else View.VISIBLE
+        if (v == View.GONE || hiddenByKeyboard) runCatching { FlowMenu.dismiss() }
+        buttonView?.visibility = if (v == View.GONE || hiddenByKeyboard) View.GONE else View.VISIBLE
+        windows.toList().forEach { it.frame.visibility = v }
+    }
+
+    // --- Schwebender Button ---
+
+    /** false, wenn das Fenster nicht angelegt werden konnte (z. B. Überlagerungs-Recht entzogen). */
+    private fun addButton(): Boolean {
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            val dm = resources.displayMetrics
+            val size = dp(FlowPrefs.sizeDp(this@OverlayService))
+            if (FlowPrefs.remember(this@OverlayService)) {
+                val left = FlowPrefs.posLeft(this@OverlayService)
+                x = if (FlowPrefs.dock(this@OverlayService)) {
+                    if (left) 0 else max(0, dm.widthPixels - size)
+                } else {
+                    FlowDock.clampX(FlowPrefs.posX(this@OverlayService, 0), size, dm.widthPixels)
+                }
+                y = FlowDock.clampY(FlowPrefs.posY(this@OverlayService, dp(240)), size, dm.heightPixels)
+            } else {
+                x = 0
+                y = dp(240)
+            }
+        }
+
+        buttonSizeDp = FlowPrefs.sizeDp(this)
+        buttonShape = FlowPrefs.shape(this)
+        buttonSymbol = FlowPrefs.symbol(this)
+        val view = ComposeView(this).apply {
+            attachOwners(this)
+            setContent { FloatTheme { FloatingButtonVisual(buttonSizeDp, buttonShape, buttonSymbol) } }
+        }
+
+        attachButtonTouch(view, params)
+        // TalkBack: Beschreibung und Klickaktion (Touch läuft über den Touch-Listener, performClick nur für Bedienungshilfen).
+        view.contentDescription = "Orbitly Flow-Button"
+        view.setOnClickListener { handleTap() }
+
+        try {
+            wm.addView(view, params)
+        } catch (e: WindowManager.BadTokenException) {
+            overlayDenied()
+            return false
+        } catch (e: SecurityException) {
+            overlayDenied()
+            return false
+        } catch (e: RuntimeException) {
+            overlayDenied()
+            return false
+        }
+        buttonView = view
+        view.alpha = FlowDock.alphaFor(false, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
+        applyVisibility()
+        scheduleIdle()
+        handler.post(keyboardRunnable)
+        return true
+    }
+
+    /** Überlagerung nicht möglich: Hinweis und Dienst sauber beenden. */
+    private fun overlayDenied() {
+        Toast.makeText(
+            this,
+            "Der schwebende Button kann nicht angezeigt werden. Bitte \"Über anderen Apps einblenden\" erlauben.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    /** Rotation/Größenänderung: Button neu begrenzen und andocken, Fenster in den Bildschirm holen. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (destroyed || !::wm.isInitialized) return
+        runCatching { FlowMenu.dismiss() }
+        handler.post { if (!destroyed) refitAfterConfigChange() }
+    }
+
+    private fun refitAfterConfigChange() {
+        val dm = resources.displayMetrics
+        val v = buttonView
+        val params = v?.layoutParams as? WindowManager.LayoutParams
+        if (v != null && params != null) {
+            val size = if (v.width > 0) v.width else dp(buttonSizeDp)
+            val h = if (v.height > 0) v.height else size
+            params.x = if (FlowPrefs.dock(this)) FlowDock.dockX(params.x, size, dm.widthPixels)
+            else FlowDock.clampX(params.x, size, dm.widthPixels)
+            params.y = FlowDock.clampY(params.y, h, dm.heightPixels)
+            runCatching { wm.updateViewLayout(v, params) }
+        }
+        windows.toList().forEach { w ->
+            val p = w.params
+            if (w.frame.fullscreen) {
+                p.width = dm.widthPixels
+                p.height = dm.heightPixels
+                runCatching { wm.updateViewLayout(w.frame, p) }
+                return@forEach
+            }
+            val ww = if (p.width > 0) min(p.width, dm.widthPixels) else p.width
+            val wh = if (p.height > 0) min(p.height, dm.heightPixels) else p.height
+            p.width = ww
+            p.height = wh
+            p.x = p.x.coerceIn(0, max(0, dm.widthPixels - (if (ww > 0) ww else 0)))
+            p.y = p.y.coerceIn(0, max(0, dm.heightPixels - (if (wh > 0) wh else 0)))
+            runCatching { wm.updateViewLayout(w.frame, p) }
+        }
+    }
+
+    /** „Bei Tastatur ausblenden“: prüft regelmäßig, ob ein Tastaturfenster offen ist (Bedienungshilfe nötig). */
+    private val keyboardRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            val open = FlowPrefs.hideOnKeyboard(this@OverlayService) &&
+                FloatAccessibilityService.instance?.keyboardOpen() == true
+            val hide = !FlowDock.visible(true, open)
+            if (hide != hiddenByKeyboard) {
+                hiddenByKeyboard = hide
+                applyVisibility()
+            }
+            handler.postDelayed(this, 600)
+        }
+    }
+
+    /** Kurzes Vibrieren bei Berührung (Einstellung „Vibration“). */
+    @Suppress("DEPRECATION")
+    private fun vibrateButton() {
+        if (!GestureHaptics.shouldVibrate(HapticEvent.ARMED, FlowPrefs.vibrate(this), AppSettings.swipeHaptic)) return
+        val ms = FlowPrefs.vibrateMs(this).toLong()
+        runCatching {
+            val vib = getSystemService(Vibrator::class.java) ?: return
+            vib.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    /** Kurzer Tick, wenn ein Wischen erkannt ist. */
+    private fun vibrateSwipeTick() {
+        if (!GestureHaptics.shouldVibrate(HapticEvent.SWIPE_RECOGNIZED, FlowPrefs.vibrate(this), AppSettings.swipeHaptic)) return
+        runCatching {
+            val vib = getSystemService(Vibrator::class.java) ?: return
+            vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+        }
+    }
+
+    /** Liest Flow- und Fenster-Einstellungen neu ein und wendet sie ohne Neustart an. */
+    fun refreshFlowSettings() {
+        val v = buttonView
+        if (v != null) {
+            buttonSizeDp = FlowPrefs.sizeDp(this)
+            buttonShape = FlowPrefs.shape(this)
+            buttonSymbol = FlowPrefs.symbol(this)
+            val params = v.layoutParams as? WindowManager.LayoutParams
+            if (params != null) {
+                val dm = resources.displayMetrics
+                val size = dp(buttonSizeDp)
+                params.x = if (FlowPrefs.dock(this)) FlowDock.dockX(params.x, size, dm.widthPixels)
+                else FlowDock.clampX(params.x, size, dm.widthPixels)
+                params.y = FlowDock.clampY(params.y, size, dm.heightPixels)
+                runCatching { wm.updateViewLayout(v, params) }
+            }
+            v.alpha = FlowDock.alphaFor(false, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
+            scheduleIdle()
+        }
+        val alpha = WindowPrefs.alpha(this)
+        val dock = WindowPrefs.dock(this)
+        val titleBar = WindowPrefs.titleBar(this)
+        windows.forEach {
+            it.frame.windowAlpha = alpha
+            it.frame.dockingEnabled = dock
+            it.frame.titleBarVisible = titleBar
+        }
+        WindowFrame.refreshBubbles()
+    }
+
+    // --- Leerlauf: Transparenz / teilweise ausblenden am Rand ---
+
+    private val idleRunnable = Runnable {
+        // Bei offenem Flow-Menü nicht ausblenden, später erneut prüfen.
+        if (FlowDock.mayGoIdle(FlowMenu.isShown())) applyIdle(true) else scheduleIdle()
+    }
+
+    private fun scheduleIdle() {
+        handler.removeCallbacks(idleRunnable)
+        handler.postDelayed(idleRunnable, FlowPrefs.idleDelayMs(this).toLong())
+    }
+
+    private fun applyIdle(idle: Boolean) {
+        val v = buttonView ?: return
+        val params = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val dm = resources.displayMetrics
+        v.alpha = FlowDock.alphaFor(idle, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
+        if (FlowPrefs.dock(this)) {
+            val left = FlowDock.isLeft(params.x, v.width, dm.widthPixels)
+            params.x = if (idle) {
+                FlowDock.idleX(left, v.width, dm.widthPixels, FlowPrefs.idleHide(this))
+            } else {
+                FlowDock.dockX(params.x, v.width, dm.widthPixels)
+            }
+            runCatching { wm.updateViewLayout(v, params) }
+        }
+    }
+
+    private enum class TouchState { PENDING, ARMED, SWIPING, MOVING, IGNORED }
+
+    /**
+     * Gestenerkennung am Button über Bildschirmkoordinaten (kein Ruckeln beim Verschieben):
+     * - kurz tippen: Tippen
+     * - halten ohne Bewegung, dann loslassen: Lange drücken
+     * - halten (Vibration), dann ziehen: Button verschieben; Loslassen ohne Bewegung: Lange drücken
+     * - sofort wischen: Wischen in die jeweilige Richtung
+     */
+    private fun attachButtonTouch(view: View, params: WindowManager.LayoutParams) {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var state = TouchState.PENDING
+        var startRawX = 0f
+        var startRawY = 0f
+        var startX = 0
+        var startY = 0
+        val stroke = ArrayList<HwPoint>()
+
+        val arm = Runnable {
+            vibrateButton()
+            // Auch bei Lange drücken = Flow-Menü bleibt der Button verschiebbar:
+            // Ziehen verschiebt, Loslassen ohne Bewegung öffnet das Menü (runGesture bei ARMED).
+            state = TouchState.ARMED
+        }
+
+        view.setOnTouchListener { v, e ->
+            val dx = e.rawX - startRawX
+            val dy = e.rawY - startRawY
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    handler.removeCallbacks(arm)
+                    handler.removeCallbacks(idleRunnable)
+                    snapAnimator?.cancel()
+                    applyIdle(false)
+                    startRawX = e.rawX
+                    startRawY = e.rawY
+                    startX = params.x
+                    startY = params.y
+                    stroke.clear()
+                    stroke.add(HwPoint(e.rawX, e.rawY))
+                    state = TouchState.PENDING
+                    handler.postDelayed(arm, AppSettings.longPressTimeoutMs())
+                    true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Zweiter Finger: Geste verwerfen (kein Tippen/Wischen/Halten aus Versehen). Verschieben läuft weiter.
+                    handler.removeCallbacks(arm)
+                    if (state != TouchState.MOVING) state = TouchState.IGNORED
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val moved = hypot(dx, dy) > slop
+                    if (state == TouchState.PENDING || state == TouchState.SWIPING) stroke.add(HwPoint(e.rawX, e.rawY))
+                    when (state) {
+                        TouchState.PENDING -> if (hypot(dx, dy) >= GestureTuning.effectiveSwipePx(slop, AppSettings.swipeSensitivity)) {
+                            handler.removeCallbacks(arm)
+                            state = TouchState.SWIPING
+                            vibrateSwipeTick()
+                        }
+                        TouchState.ARMED -> if (moved) state = TouchState.MOVING
+                        TouchState.MOVING -> {
+                            params.x = startX + dx.toInt()
+                            params.y = startY + dy.toInt()
+                            runCatching { wm.updateViewLayout(v, params) }
+                        }
+                        TouchState.SWIPING, TouchState.IGNORED -> Unit
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(arm)
+                    scheduleIdle()
+                    when (state) {
+                        TouchState.PENDING -> handleTap()
+                        TouchState.ARMED -> {
+                            flushPendingTap()
+                            runGesture(Gesture.LONG_PRESS)
+                        }
+                        TouchState.SWIPING -> {
+                            stroke.add(HwPoint(e.rawX, e.rawY))
+                            // Handschrift zuerst (nur belegte Zeichen, nur nicht-gerade Spuren); sonst normales Wischen.
+                            val hw = if (AppSettings.handwritingEnabled) {
+                                HandwritingLogic.match(stroke, AppSettings.handwritingGlyphs(), AppSettings::handwritingAction)
+                            } else null
+                            if (hw != null) {
+                                flushPendingTap()
+                                perform(hw.second)
+                                return@setOnTouchListener true
+                            }
+                            // Kurzes Zucken ohne echte Wischstrecke zählt als Tippen.
+                            val swipe = GestureTuning.classifyRelease(
+                                dx, dy, slop, AppSettings.swipeSensitivity, AppSettings.flowEightDirections,
+                            )
+                            if (swipe != null) {
+                                flushPendingTap()
+                                runGesture(swipe)
+                            } else {
+                                handleTap()
+                            }
+                        }
+                        TouchState.MOVING -> snapToEdge(v, params)
+                        TouchState.IGNORED -> Unit
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(arm)
+                    scheduleIdle()
+                    if (state == TouchState.MOVING) snapToEdge(v, params)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private var pendingTap: Runnable? = null
+    private var pendingTapTime = 0L
+
+    /**
+     * Tippen: Ist Doppeltippen belegt, wird das Tippen um das Doppeltipp-Zeitfenster verzögert.
+     * Ein zweiter Tipp in dieser Zeit löst Doppeltippen aus, sonst läuft Tippen.
+     * Die Belegung wird bei jedem Tippen neu gelesen (Einstellung ohne Neustart).
+     */
+    private fun handleTap() {
+        if (AppSettings.actionFor(Gesture.DOUBLE_TAP) == GestureAction.NONE) {
+            flushPendingTap()
+            runGesture(Gesture.TAP)
+            return
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        val pending = pendingTap
+        if (pending != null && now - pendingTapTime <= AppSettings.doubleTapTimeoutMs()) {
+            handler.removeCallbacks(pending)
+            pendingTap = null
+            runGesture(Gesture.DOUBLE_TAP)
+        } else {
+            flushPendingTap()
+            val r = object : Runnable {
+                override fun run() {
+                    if (pendingTap === this) pendingTap = null
+                    runGesture(Gesture.TAP)
+                }
+            }
+            pendingTap = r
+            pendingTapTime = now
+            handler.postDelayed(r, AppSettings.doubleTapTimeoutMs())
+        }
+    }
+
+    /** Wartendes Tippen sofort ausführen (z. B. weil eine andere Geste folgt). */
+    private fun flushPendingTap() {
+        val p = pendingTap ?: return
+        handler.removeCallbacks(p)
+        pendingTap = null
+        runGesture(Gesture.TAP)
+    }
+
+    /** Öffnet das Flow-Menü am Mittelpunkt des Buttons. */
+    private fun openFlowMenu() {
+        val v = buttonView ?: return
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        FlowMenu.show(this, p.x + v.width / 2, p.y + v.height / 2)
+    }
+
+    private fun runGesture(gesture: Gesture) = perform(AppSettings.actionFor(gesture))
+
+    internal fun perform(action: GestureAction) {
+        if (action.needsAccessibility) {
+            val a11y = FloatAccessibilityService.instance
+            if (a11y == null) {
+                Toast.makeText(
+                    this,
+                    "Bedienungshilfe von Orbitly ist nicht aktiv",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                a11y.run(action)
+            }
+            return
+        }
+        when (action) {
+            GestureAction.TOGGLE_WINDOW -> toggleWindow()
+            GestureAction.NEW_WINDOW -> openNewWindow()
+            GestureAction.NEXT_WINDOW -> focusNextWindow()
+            GestureAction.CLOSE_ALL_WINDOWS -> closeAllWindows()
+            GestureAction.SCREENSHOT_FULL -> takeScreenshot(crop = false)
+            GestureAction.SCREENSHOT_CROP -> takeScreenshot(crop = true)
+            GestureAction.SCREENSHOT_LONG -> takeLongScreenshot()
+            GestureAction.RECORD_TOGGLE -> toggleRecording()
+            GestureAction.VOICE_INPUT -> startVoiceInput()
+            GestureAction.CLOSE_THIS_APP -> closeThisApp()
+            GestureAction.CLOSE_OTHER_APPS -> closeOtherApps()
+            GestureAction.OPEN_CLIPBOARD -> startActivity(
+                Intent(this, ClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            GestureAction.TEXT_PICKER -> startTextPicker()
+            GestureAction.FLOATING_PLAYER -> {
+                if (!FloatingPlayer.toggleLast(context = this)) {
+                    Toast.makeText(
+                        this,
+                        "Noch nichts gespielt bzw. Overlay-Berechtigung fehlt",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            GestureAction.BURST_SCREENSHOT -> {
+                if (!BurstScreenshot.start(
+                        context = this,
+                        count = RecordingSettings.burstCount,
+                        intervalMs = RecordingSettings.burstIntervalMs,
+                    )
+                ) {
+                    Toast.makeText(
+                        this,
+                        "Serie nicht möglich: Aufnahme-Dienst fehlt oder es läuft schon eine Serie bzw. Aufnahme",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            GestureAction.OPEN_VIDEO_PLAYER,
+            GestureAction.OPEN_FILE_MANAGER,
+            GestureAction.OPEN_GALLERY,
+            GestureAction.OPEN_MUSIC_PLAYER -> {
+                val target = AppLaunchLogic.targetFor(action = action)
+                if (target != null && !AppLaunch.open(context = this, target = target)) {
+                    Toast.makeText(this, AppLaunchLogic.failureMessage(target = target), Toast.LENGTH_SHORT).show()
+                }
+            }
+            GestureAction.FLOW_MENU -> openFlowMenu()
+            else -> Unit
+        }
+    }
+
+    /**
+     * Blendet Button und Fenster kurz aus, damit sie nicht im Bild landen, und holt dann das
+     * neueste Bild vom CaptureService. Das Ausblenden löst ein neues Bild aus.
+     */
+    private fun takeScreenshot(crop: Boolean) {
+        val capture = CaptureService.instance
+        if (capture == null) {
+            Toast.makeText(
+                this,
+                "Screenshot-Dienst startet. Bitte die Bildschirmaufnahme erlauben und die Geste danach nochmal auslösen.",
+                Toast.LENGTH_LONG,
+            ).show()
+            startActivity(
+                Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return
+        }
+        ScreenshotStore.watermarkPackage = FloatAccessibilityService.instance?.lastApp
+        hiddenForCapture = true
+        applyVisibility()
+        handler.postDelayed({
+            val bitmap = capture.grab()
+            hiddenForCapture = false
+            applyVisibility()
+            if (bitmap == null) {
+                Toast.makeText(this, "Noch kein Bild verfügbar, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
+                return@postDelayed
+            }
+            if (crop || AppSettings.confirmScreenshot) {
+                CropOverlay(this, wm, bitmap).show()
+            } else {
+                val uri = ScreenshotStore.save(this, bitmap)
+                Toast.makeText(
+                    this,
+                    if (uri != null) "Screenshot gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }, 300)
+    }
+
+    private val pickerHost = object : PickerHost {
+        override fun captureReady() = CaptureService.instance != null
+        override fun grab(): Bitmap? = CaptureService.instance?.grab()
+        override fun hideButton(hide: Boolean) {
+            hiddenForCapture = hide
+            applyVisibility()
+        }
+        override fun requestCapture() = requestCapturePermission()
+        override fun ocrWholeScreen() = ocrTextPicker()
+    }
+
+    private var picker: TextPickerOverlay? = null
+
+    /** Liest den Text über die Bedienungshilfe; findet sie nichts, wird per Texterkennung gelesen. */
+    private fun startTextPicker() {
+        val a11y = FloatAccessibilityService.instance
+        if (a11y == null) {
+            Toast.makeText(this, "Für die Text-Auswahl die Bedienungshilfe einschalten", Toast.LENGTH_LONG).show()
+            return
+        }
+        val boxes = a11y.readScreenText()
+        if (boxes.isEmpty()) ocrTextPicker() else openPicker(boxes)
+    }
+
+    private fun openPicker(boxes: List<PickBox>) {
+        if (boxes.isEmpty()) {
+            Toast.makeText(this, "Kein Text gefunden", Toast.LENGTH_SHORT).show()
+            return
+        }
+        picker?.dismiss()
+        picker = TextPickerOverlay(this, wm, boxes, pickerHost).also { it.show() }
+    }
+
+    /** Texterkennung auf einem Bildschirmfoto. Braucht die Bildschirmaufnahme-Erlaubnis. */
+    private fun ocrTextPicker() {
+        val capture = CaptureService.instance
+        if (capture == null) {
+            requestCapturePermission()
+            return
+        }
+        hiddenForCapture = true
+        applyVisibility()
+        handler.postDelayed({
+            val bitmap = capture.grab()
+            hiddenForCapture = false
+            applyVisibility()
+            if (bitmap == null) {
+                Toast.makeText(this, "Noch kein Bild verfügbar, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
+                return@postDelayed
+            }
+            // Fenster = ganzer Bildschirm (Overlay mit FLAG_LAYOUT_NO_LIMITS): echte Größe statt displayMetrics
+            val (winW, winH) = realScreenSize()
+            ScreenText.recognize(bitmap, OcrGeometry.scale(bitmap.width, winW), OcrGeometry.scale(bitmap.height, winH)) {
+                openPicker(it)
+            }
+        }, 300)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun realScreenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            return b.width() to b.height()
+        }
+        val m = android.util.DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(m)
+        return m.widthPixels to m.heightPixels
+    }
+
+    private fun requestCapturePermission() {
+        Toast.makeText(
+            this,
+            "Screenshot-Dienst startet. Bitte die Bildschirmaufnahme erlauben und die Geste danach nochmal auslösen.",
+            Toast.LENGTH_LONG,
+        ).show()
+        startActivity(Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Scrollt automatisch durch die aktuelle Seite und setzt die Bilder zusammen. Braucht die Bedienungshilfe. */
+    private fun takeLongScreenshot() {
+        val capture = CaptureService.instance
+        if (capture == null) {
+            requestCapturePermission()
+            return
+        }
+        val a11y = FloatAccessibilityService.instance
+        if (a11y == null) {
+            Toast.makeText(this, "Für lange Screenshots muss die Bedienungshilfe aktiv sein", Toast.LENGTH_LONG).show()
+            return
+        }
+        ScreenshotStore.watermarkPackage = a11y.lastApp
+        hiddenForCapture = true
+        applyVisibility()
+        handler.postDelayed({
+            LongScreenshot(this, capture, a11y, handler) { bitmap ->
+                hiddenForCapture = false
+                applyVisibility()
+                if (bitmap == null) {
+                    Toast.makeText(this, "Langer Screenshot fehlgeschlagen", Toast.LENGTH_SHORT).show()
+                } else {
+                    // Speichern kann bei großen Bildern Sekunden dauern, deshalb nicht auf dem Hauptthread.
+                    Thread {
+                        val uri = ScreenshotStore.save(this, bitmap)
+                        handler.post {
+                            Toast.makeText(
+                                this,
+                                if (uri != null) "Langer Screenshot gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }.start()
+                }
+            }.start()
+        }, 300)
+    }
+
+    private fun toggleRecording() {
+        val capture = CaptureService.instance
+        if (capture == null) {
+            requestCapturePermission()
+            return
+        }
+        if (capture.isRecording) {
+            capture.stopRecording()
+            return
+        }
+        if (AppSettings.hideDuringRecording) {
+            hiddenForRecording = true
+            applyVisibility()
+        }
+        handler.postDelayed({
+            if (!capture.startRecording()) {
+                hiddenForRecording = false
+                applyVisibility()
+                Toast.makeText(this, "Aufnahme konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
+            }
+        }, 300)
+    }
+
+    /** Wird auch vom CaptureService aufgerufen, wenn eine Aufnahme endet. */
+    fun setHiddenForRecording(hidden: Boolean) {
+        hiddenForRecording = hidden
+        applyVisibility()
+    }
+
+    fun showText(text: String, title: String) {
+        TextResultOverlay(this, wm, title, text).show()
+    }
+
+    private fun startVoiceInput() {
+        startActivity(Intent(this, VoiceInputActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun closeThisApp() {
+        val pkg = FloatAccessibilityService.instance?.lastApp
+        if (pkg == null) {
+            Toast.makeText(this, "Die aktuelle App ist unbekannt (Bedienungshilfe aktiv?)", Toast.LENGTH_LONG).show()
+            return
+        }
+        runWithShizuku { ShizukuBridge.closeApp(this, pkg) }
+    }
+
+    private fun closeOtherApps() {
+        val keep = FloatAccessibilityService.instance?.lastApp
+        runWithShizuku { ShizukuBridge.closeOthers(this, keep) }
+    }
+
+    private fun runWithShizuku(block: () -> String) {
+        if (!ShizukuBridge.hasPermission()) {
+            Toast.makeText(
+                this,
+                "Shizuku läuft nicht oder der Zugriff ist nicht erlaubt (in der App prüfen)",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        Thread {
+            val message = block()
+            handler.post { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
+    private var snapAnimator: android.animation.ValueAnimator? = null
+
+    private fun snapToEdge(v: View, params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val dock = FlowPrefs.dock(this)
+        val left = FlowDock.isLeft(params.x, v.width, dm.widthPixels)
+        val toX = if (dock) FlowDock.dockX(params.x, v.width, dm.widthPixels)
+        else FlowDock.clampX(params.x, v.width, dm.widthPixels)
+        val toY = FlowDock.clampY(params.y, v.height, dm.heightPixels)
+        if (FlowPrefs.remember(this)) FlowPrefs.savePos(this, left, toX, toY)
+        val fromX = params.x
+        val fromY = params.y
+        snapAnimator?.cancel()
+        if (fromX == toX && fromY == toY) {
+            runCatching { wm.updateViewLayout(v, params) }
+            return
+        }
+        // Weiches Andocken wie bei fooView; Endposition steht schon fest.
+        snapAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 160
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                params.x = FlowDock.snapStep(fromX, toX, t)
+                params.y = FlowDock.snapStep(fromY, toY, t)
+                if (!destroyed) runCatching { wm.updateViewLayout(v, params) }
+            }
+            start()
+        }
+    }
+
+    // --- Hauptfenster (mehrere gleichzeitig) ---
+
+    /** Anzahl offener Hauptfenster. */
+    val windowCount: Int get() = windows.size
+
+    /** Ohne Fenster: eines öffnen. Sonst alle schließen (bisheriges Verhalten der Geste). */
+    private fun toggleWindow() {
+        if (windows.isEmpty()) addWindow() else closeAllWindows()
+    }
+
+    private var browser: BrowserController? = null
+
+    /** Öffnet ein weiteres Hauptfenster (höchstens MAX_WINDOWS) und bringt es nach vorn. */
+    fun openNewWindow() {
+        if (destroyed || !::wm.isInitialized) return
+        if (windows.size >= MAX_WINDOWS) {
+            Toast.makeText(this, "Es sind höchstens $MAX_WINDOWS Fenster möglich", Toast.LENGTH_SHORT).show()
+            return
+        }
+        addWindow()
+    }
+
+    /** Das Fenster nach dem aktuell vordersten nach vorn holen (Fenster-Wechsel). */
+    fun focusNextWindow() {
+        if (windows.size < 2) return
+        focusWindow(windows.first().frame)
+    }
+
+    /** Ein Fenster nach vorn holen; ein minimiertes wird wiederhergestellt. */
+    fun focusWindow(frame: WindowFrame) {
+        val win = windows.firstOrNull { it.frame === frame } ?: return
+        if (frame.minimized) frame.restore()
+        if (windows.lastOrNull() === win) return
+        // Nicht mitten in einer Geste umhängen.
+        handler.post {
+            if (destroyed || win !in windows) return@post
+            runCatching { frame.raiseToFront() }
+            windows.remove(win)
+            windows.add(win)
+        }
+    }
+
+    private fun addWindow() {
+        val dm = resources.displayMetrics
+        val w = min((dm.widthPixels * 0.9f).toInt(), dp(420))
+        val h = (dm.heightPixels * 0.6f).toInt()
+        val params = WindowManager.LayoutParams(
+            w,
+            h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            x = ((dm.widthPixels - w) / 2).coerceIn(0, max(0, dm.widthPixels - w))
+            y = dp(120).coerceIn(0, max(0, dm.heightPixels - h))
+        }
+
+        val frame = WindowFrame(
+            context = this,
+            params = params,
+            wm = wm,
+            headerPx = dp(44),
+            cornerPx = dp(40),
+            minWidthPx = dp(240),
+            minHeightPx = dp(200),
+            dockThresholdPx = WindowPrefs.dockThresholdPx(this),
+            windowType = WindowPrefs.TYPE_MAIN,
+        )
+        frame.titleBarVisible = WindowPrefs.titleBar(this)
+        frame.applySavedBounds()
+        // Erst die gemerkte Lage, dann ab dem 2. Fenster der Versatz (nicht übereinander).
+        if (windows.isNotEmpty()) {
+            val (cx, cy) = FlowButtonLogic.cascade(
+                params.x, params.y, params.width, params.height,
+                windows.size, dp(28), dm.widthPixels, dm.heightPixels,
+            )
+            params.x = cx
+            params.y = cy
+        }
+        frame.windowAlpha = WindowPrefs.alpha(this)
+        frame.dockingEnabled = WindowPrefs.dock(this)
+        attachOwners(frame)
+        val win = Win(frame, params)
+
+        val browserController = browser ?: BrowserController(this).also { browser = it }
+        browserController.resume()
+
+        val compose = ComposeView(this).apply {
+            attachOwners(this)
+            setContent {
+                FloatTheme {
+                    MainWindowContent(
+                        fullscreen = win.fullscreen,
+                        topInsetDp = systemBarDp("status_bar_height"),
+                        bottomInsetDp = systemBarDp("navigation_bar_height"),
+                        browser = browserController,
+                        onToggleFullscreen = { toggleFullscreen(win) },
+                        onClose = { closeWindow(win) },
+                        onMinimize = { frame.minimize() },
+                    )
+                }
+            }
+        }
+        // Zurück: erst der Browser; hat er nichts mehr zurückzugehen, wird das Fenster minimiert.
+        val backCatcher = BackCatcher(this) {
+            if (!(browser?.handleBack() ?: false)) frame.minimize()
+            true
+        }
+        backCatcher.addView(
+            compose,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        frame.addView(
+            backCatcher,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        // Antippen eines hinteren Fensters holt es nach vorn (erst nach Ende der Geste).
+        frame.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN && !backCatcher.hasFocus()) backCatcher.requestFocus()
+            if (e.actionMasked == MotionEvent.ACTION_UP && windows.lastOrNull()?.frame !== frame) {
+                focusWindow(frame)
+            }
+            false
+        }
+
+        try {
+            wm.addView(frame, params)
+        } catch (e: RuntimeException) {
+            // BadTokenException/SecurityException: Überlagerungs-Recht fehlt (z. B. zur Laufzeit entzogen).
+            overlayDenied()
+            if (windows.isEmpty()) browser?.pause()
+            if (!Settings.canDrawOverlays(this)) stopSelf()
+            return
+        }
+        windows.add(win)
+        applyVisibility()
+        backCatcher.requestFocus()
+    }
+
+    private fun closeWindow(win: Win) {
+        if (!windows.remove(win)) return
+        runCatching { wm.removeView(win.frame) }
+        win.fullscreen = false
+        if (windows.isEmpty()) browser?.pause()
+    }
+
+    /** Schließt alle Hauptfenster sofort. */
+    fun closeAllWindows() {
+        val all = windows.toList()
+        windows.clear()
+        if (::wm.isInitialized) all.forEach { runCatching { wm.removeView(it.frame) } }
+        all.forEach { it.fullscreen = false }
+        browser?.pause()
+    }
+
+    private fun toggleFullscreen(win: Win) {
+        if (win !in windows) return
+        // Einzige Umsetzung: WindowFrame.toggleFullscreen (setzt Sperre und Geometrie, speichert im Vollbild nichts).
+        win.frame.toggleFullscreen()
+        win.fullscreen = win.frame.fullscreen
+    }
+
+    // --- Hilfsfunktionen ---
+
+    private fun attachOwners(view: View) {
+        view.setViewTreeLifecycleOwner(this)
+        view.setViewTreeSavedStateRegistryOwner(this)
+        view.setViewTreeViewModelStoreOwner(this)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun systemBarDp(name: String): Float {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) / resources.displayMetrics.density else 0f
+    }
+
+    private fun createChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Schwebender Button",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val stop = PendingIntent.getService(
+            this,
+            0,
+            Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val open = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Orbitly läuft")
+            .setContentText("Der schwebende Button ist aktiv")
+            .setContentIntent(open)
+            .addAction(0, "Beenden", stop)
+            .setOngoing(true)
+            .build()
+    }
+}

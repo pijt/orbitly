@@ -1,0 +1,415 @@
+package app.orbitly
+
+import android.Manifest
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.content.Context as Ctx
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Medienbibliothek wie die MX-Player-Startseite: Ordner → Videos/Audio. */
+class MediaLibraryActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AppSettings.load(this)
+        val positions = PlayerStore(this).allPositions()
+        setContent { FloatTheme { Surface(Modifier.fillMaxSize()) { MediaLibraryScreen(positions) } } }
+    }
+}
+
+private fun mediaPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 33)
+        arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+private fun hasFullMediaPermission(ctx: Ctx): Boolean =
+    mediaPermissions().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+
+/** Android 14: Nutzer hat nur „ausgewählte Fotos und Videos“ freigegeben. */
+private fun hasPartialMediaAccess(ctx: Ctx): Boolean =
+    Build.VERSION.SDK_INT >= 34 && !hasFullMediaPermission(ctx) &&
+        ContextCompat.checkSelfPermission(ctx, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED") ==
+        PackageManager.PERMISSION_GRANTED
+
+private fun hasMediaPermission(ctx: Ctx): Boolean = hasFullMediaPermission(ctx) || hasPartialMediaAccess(ctx)
+
+private fun requestPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 34) mediaPermissions() + "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+    else mediaPermissions()
+
+private fun findActivity(ctx: Ctx): android.app.Activity? {
+    var c: Ctx? = ctx
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+private fun openAppSettings(ctx: Ctx) {
+    val i = android.content.Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:" + ctx.packageName),
+    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { ctx.startActivity(i) }.onFailure {
+        runCatching {
+            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+private const val PREFS = "medialib"
+
+private fun libPrefs(ctx: Ctx) = ctx.getSharedPreferences(PREFS, Ctx.MODE_PRIVATE)
+
+private fun loadRecent(ctx: Ctx): List<String> =
+    libPrefs(ctx).getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() }
+
+private fun playEntry(ctx: Ctx, folders: List<MediaFolder>, e: MediaEntry, onRecent: (String) -> Unit) {
+    val (list, idx) = MediaLibrary.folderPlaylist(folders, e)
+    PlayerRecents(ctx).record(RecentItem(e.uri, e.title, e.isVideo))
+    playMedia(ctx, list.map { Uri.parse(it.uri) }, idx) { onRecent(e.uri) }
+}
+
+/** „Ordner abspielen“: alle Medien des Ordners in der Reihenfolge der Liste als Playlist (lange Listen übergibt VideoPlayerActivity.start per PlaylistHandoff). */
+private fun playFolder(ctx: Ctx, folder: MediaFolder, onRecent: (String) -> Unit) {
+    val list = MediaFolderFilter.folderPlayAll(folder)
+    if (list.isEmpty()) return
+    PlayerRecents(ctx).record(RecentItem(list[0].uri, list[0].title, list[0].isVideo))
+    playMedia(ctx, list.map { Uri.parse(it.uri) }, 0, onRecent)
+}
+
+private fun playMedia(ctx: Ctx, uris: List<Uri>, idx: Int, onRecent: (String) -> Unit) {
+    uris.getOrNull(idx)?.let { onRecent(it.toString()) }
+    VideoPlayerActivity.start(ctx, uris, idx)
+}
+
+@Composable
+fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
+    val ctx = LocalContext.current
+    var granted by remember { mutableStateOf(hasMediaPermission(ctx)) }
+    var partial by remember { mutableStateOf(hasPartialMediaAccess(ctx)) }
+    var denied by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(0) }
+    var pos by remember { mutableStateOf(positions) }
+    var query by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf(MediaKind.ALL) }
+    var allEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var openKey by remember { mutableStateOf<String?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(MediaSort.decode(libPrefs(ctx).getString("sort", null))) }
+    var view by remember { mutableStateOf(0) } // 0 Ordner, 1 Dateien, 2 Zuletzt
+    var recent by remember { mutableStateOf(loadRecent(ctx)) }
+    var showUrl by remember { mutableStateOf(false) }
+    var showFilter by remember { mutableStateOf(false) }
+    var filterCfg by remember { mutableStateOf(MediaFolderFilterStore(ctx).load()) }
+    val onRecent: (String) -> Unit = { u ->
+        recent = MediaLibrary.pushRecent(recent, u)
+        libPrefs(ctx).edit().putString("recent", recent.joinToString("\n")).apply()
+    }
+    val setSort: (MediaSort) -> Unit = { s ->
+        sort = s
+        libPrefs(ctx).edit().putString("sort", s.encode()).apply()
+    }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = hasMediaPermission(ctx)
+        partial = hasPartialMediaAccess(ctx)
+        val act = findActivity(ctx)
+        val rationale = act != null && requestPermissions().any {
+            androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(act, it)
+        }
+        denied = MediaLibrary.permanentlyDenied(true, granted, rationale)
+    }
+
+    // Nach Rückkehr (onResume): Recht, Liste und Fortschritt neu lesen
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) {
+                granted = hasMediaPermission(ctx)
+                partial = hasPartialMediaAccess(ctx)
+                pos = PlayerStore(ctx).allPositions()
+                reload++
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    // Neue Medien: MediaStore-Änderungen melden (kurz gebündelt) und Liste neu lesen
+    DisposableEffect(granted) {
+        if (!granted) return@DisposableEffect onDispose { }
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        val reloadRun = Runnable { reload++ }
+        val obs = object : android.database.ContentObserver(h) {
+            override fun onChange(selfChange: Boolean) {
+                h.removeCallbacks(reloadRun)
+                h.postDelayed(reloadRun, 800)
+            }
+        }
+        val r = ctx.contentResolver
+        r.registerContentObserver(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, obs)
+        r.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs)
+        onDispose {
+            h.removeCallbacks(reloadRun)
+            r.unregisterContentObserver(obs)
+        }
+    }
+
+    LaunchedEffect(granted, reload, filterCfg) {
+        if (granted) {
+            val entries = withContext(Dispatchers.IO) { loadFilteredEntries(ctx, filterCfg) }
+            allEntries = entries
+            loaded = true
+        }
+    }
+    val allFolders = remember(allEntries, sort, pos) {
+        MediaLibrary.group(allEntries, System.currentTimeMillis() / 1000, pos, sort = sort)
+    }
+    val folders = remember(allFolders, kind, query) { MediaLibrary.filterFolders(allFolders, kind, query) }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        val open = folders.firstOrNull { it.key == openKey }
+        Text(
+            open?.name ?: "Medienbibliothek",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(16.dp),
+        )
+        if (open == null) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Aktive Ansicht mit ● markiert; Trefferfläche mindestens 48 dp hoch.
+                listOf(0 to "Ordner", 1 to "Dateien", 2 to "Zuletzt", 3 to "Ordner durchsuchen").forEach { (v, label) ->
+                    TextButton(onClick = { view = v }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (view == v) "● $label" else label) }
+                }
+                TextButton(onClick = { showUrl = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Netzwerk-Stream") }
+                TextButton(onClick = { showFilter = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner-Filter") }
+            }
+        }
+        if (open == null && view == 3) {
+            MediaBrowseScreen { view = 0 }
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            MediaSortKey.values().forEach { k ->
+                val on = sort.key == k
+                TextButton(onClick = { setSort(if (on) sort.copy(ascending = !sort.ascending) else MediaSort(k, true)) }) {
+                    Text(k.label + if (on) (if (sort.ascending) " ↑" else " ↓") else "")
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                query, { query = it }, singleLine = true, label = { Text("Suchen") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            MediaKind.values().forEach { k ->
+                TextButton(onClick = { kind = k }) { Text(if (kind == k) "● " + k.label else k.label) }
+            }
+        }
+        if (partial) Text(
+            "Nur ausgewählte Medien sind freigegeben. Für die ganze Bibliothek unter App-Einstellungen alle Medien erlauben.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        if (showUrl) StreamDialog(ctx, onRecent) { showUrl = false }
+        if (showFilter) MediaFolderFilterDialog(allFolders.map { it.key }, { showFilter = false }) { filterCfg = it }
+        when {
+            !granted -> Column(Modifier.padding(16.dp)) {
+                Text("Für die Bibliothek wird der Zugriff auf Videos und Audio benötigt.")
+                if (denied) {
+                    Text("Der Zugriff wurde dauerhaft abgelehnt. Bitte in den App-Einstellungen erlauben.")
+                    TextButton(onClick = { openAppSettings(ctx) }) { Text("App-Einstellungen") }
+                } else {
+                    TextButton(onClick = { launcher.launch(requestPermissions()) }) { Text("Zugriff erlauben") }
+                }
+            }
+            loaded && folders.isEmpty() -> Text(
+                if (query.isNotBlank() || kind != MediaKind.values().first()) {
+                    "Keine Medien gefunden. Ändere den Suchbegriff oder die Auswahl oben."
+                } else {
+                    "Keine Medien gefunden. Prüfe unter „Ordner-Filter“, ob Ordner ausgeschlossen sind, oder nutze „Ordner durchsuchen“."
+                },
+                Modifier.padding(16.dp),
+            )
+            open == null && view == 1 -> ItemList(ctx, allFolders, MediaLibrary.flatten(folders, sort), false, onRecent) { }
+            open == null && view == 2 -> ItemList(ctx, allFolders, MediaLibrary.recentItems(folders, recent), false, onRecent) { }
+            open == null -> FolderList(folders, { f -> playFolder(ctx, f, onRecent) }) { openKey = it.key }
+            else -> {
+                TextButton(onClick = { playFolder(ctx, open, onRecent) }) { Text("Ordner abspielen") }
+                ItemList(ctx, allFolders, open.items, true, onRecent) { openKey = null }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderList(folders: List<MediaFolder>, onPlay: (MediaFolder) -> Unit, onOpen: (MediaFolder) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(folders, key = { it.key }) { f ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(f) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(f.name, style = MaterialTheme.typography.bodyLarge)
+                    Text("${f.items.size} Medien", style = MaterialTheme.typography.bodySmall)
+                }
+                if (f.newCount > 0) Text("Neu: ${f.newCount}", color = MaterialTheme.colorScheme.primary)
+                TextButton(onClick = { onPlay(f) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner abspielen") }
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ItemList(ctx: Context, folders: List<MediaFolder>, all: List<MediaItemView>, showBack: Boolean, onRecent: (String) -> Unit, onBack: () -> Unit) {
+    if (showBack) TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Zurück") }
+    if (all.isEmpty()) {
+        Text("Hier ist noch nichts. Gespielte Dateien erscheinen unter „Zuletzt“.", Modifier.padding(16.dp))
+    } else Text("Antippen spielt ab, lange tippen öffnet mit einer anderen App.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(all, key = { it.entry.uri }) { item ->
+            Column(
+                Modifier.fillMaxWidth().combinedClickable(
+                    onClick = {
+                        // Playlist = Medien derselben Art im Ordner, Start bei der gewählten Datei.
+                        playEntry(ctx, folders, item.entry, onRecent)
+                    },
+                    // Lange tippen: „Öffnen mit“ (System-Chooser)
+                    onLongClick = {
+                        OpenWith.open(ctx, Uri.parse(item.entry.uri), if (item.entry.isVideo) "video/*" else "audio/*", true)
+                    },
+                ).padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    MediaThumb(ctx, item.entry)
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                        Text(item.entry.title, maxLines = 2)
+                        val info = MediaLibrary.infoLine(item.entry)
+                        if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(MediaLibrary.formatDuration(item.entry.durationMs), style = MaterialTheme.typography.bodySmall)
+                }
+                if (item.isNew) Text("Neu", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                if (item.progress > 0f) LinearProgressIndicator(progress = { item.progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun StreamDialog(ctx: Context, onRecent: (String) -> Unit, onDismiss: () -> Unit) {
+    var url by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Netzwerk-Stream öffnen") },
+        text = {
+            Column {
+                OutlinedTextField(url, { url = it; error = false }, singleLine = true, label = { Text("URL") })
+                TextButton(onClick = {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+                    if (!t.isNullOrBlank()) { url = t.trim(); error = false }
+                }) { Text("Einfügen") }
+                if (error) Text("Ungültige URL", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val u = MediaLibrary.normalizeStreamUrl(url)
+                if (u == null) error = true else {
+                    onDismiss()
+                    PlayerRecents(ctx).record(RecentItem(u, PlayerHomeLogic.titleFromUri(u), true))
+                    playMedia(ctx, listOf(Uri.parse(u)), 0) { }
+                }
+            }) { Text("Öffnen") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+/** Vorschaubild: erst [Thumbs] (Pfad), sonst Thumbnail des MediaStore (z. B. Album-Cover); sonst Platzhalter. */
+@Composable
+private fun MediaThumb(ctx: Context, e: MediaEntry) {
+    val bmp by produceState<android.graphics.Bitmap?>(null, e.uri) {
+        value = withContext(Dispatchers.IO) {
+            val fromPath = if (e.dataPath.isNotEmpty()) {
+                Thumbs.load(ctx, FileItem(e.title, e.dataPath, false, e.sizeBytes, e.dateAddedSec), 160)
+            } else null
+            fromPath ?: runCatching {
+                ctx.contentResolver.loadThumbnail(Uri.parse(e.uri), android.util.Size(160, 160), null)
+            }.getOrNull()
+        }
+    }
+    Box(Modifier.size(width = 72.dp, height = 48.dp).clip(RoundedCornerShape(4.dp)).background(androidx.compose.ui.graphics.Color(0xFF303030))) {
+        bmp?.let {
+            Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
