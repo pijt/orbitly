@@ -6,6 +6,8 @@ import android.content.Intent
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -231,6 +233,8 @@ class Runde11SettingsTest {
 
                 // Dialog "Ordner und Versteckte" aus der Startansicht.
                 val entry = PlayerHomeLogic.Entry.FOLDER_FILTER.label
+                runCatching { rule.onNode(hasScrollAction()).performScrollToNode(hasText(entry)) }
+                rule.waitForIdle()
                 rule.onAllNodesWithText(entry).onFirst().performClick()
                 waitFor("Dialog Ordner und Versteckte") { hasText("Versteckte Dateien/Ordner zeigen") }
                 assertTrue(hasText(".nomedia ignorieren"))
