@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -139,6 +140,8 @@ fun MusicHomeScreen() {
     val ctx = LocalContext.current
     val prefs = remember { MusicPrefs(ctx) }
     val recentsStore = remember { PlayerRecents(ctx) }
+    val usage = remember { UsageStore(ctx, "music") }
+    var topUsed by remember { mutableStateOf(usage.top(8)) }
     var granted by remember { mutableStateOf(hasMusicPermission(ctx)) }
     var denied by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
@@ -171,6 +174,7 @@ fun MusicHomeScreen() {
                 granted = hasMusicPermission(ctx)
                 recents = recentsStore.load().filter { !it.isVideo }
                 lists = runCatching { PlaylistStore(ctx).load() }.getOrDefault(emptyList())
+                topUsed = usage.top(8)
                 reload++
             }
         }
@@ -203,7 +207,10 @@ fun MusicHomeScreen() {
     }
 
     val setSort: (MusicSort) -> Unit = { s -> sort = s; prefs.sort = s }
-    val play: (List<MusicTrack>, Int) -> Unit = { list, i -> playTracks(ctx, list, i, shuffle) }
+    val play: (List<MusicTrack>, Int) -> Unit = { list, i ->
+        list.getOrNull(i)?.let { usage.hit(it.uri, it.title, "TRACK") }
+        playTracks(ctx, list, i, shuffle)
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -255,7 +262,23 @@ fun MusicHomeScreen() {
                     tracks = hits, sort = sort, onSort = setSort, onPlay = play, shuffle = shuffle,
                     emptyText = "Keine Treffer für „${query.trim()}“.",
                 )
-                view == MusicView.RECENT -> MusicRecentList(recents, onPlay = { i -> playRecents(ctx, recents, i) })
+                view == MusicView.RECENT -> {
+                    MediaRow(title = "Meistgenutzt", items = topUsed, key = { u -> "u:" + u.kind + u.key }) { u ->
+                        UsageTile(
+                            icon = when (u.kind) { "ALBUMS" -> "\uD83D\uDCBF"; "ARTISTS" -> "\uD83C\uDFA4"; "FOLDERS" -> "\uD83D\uDCC1"; "LIST" -> "\u2630"; else -> "\u266A" },
+                            label = u.label,
+                            count = u.count,
+                            onClick = {
+                                when (u.kind) {
+                                    "TRACK" -> known[u.key]?.let { play(listOf(it), 0) }
+                                    "LIST" -> lists.firstOrNull { it.name == u.key }?.let { playSaved(ctx, it, shuffle) }
+                                    else -> { viewName = u.kind; openKey = u.key }
+                                }
+                            },
+                        )
+                    }
+                    Box(Modifier.weight(1f)) { MusicRecentList(recents, onPlay = { i -> playRecents(ctx, recents, i) }) }
+                }
                 view == MusicView.TRACKS -> {
                     if (!loaded) Text("Bibliothek wird gelesen …", Modifier.padding(16.dp))
                     else MusicTrackList(
@@ -263,7 +286,7 @@ fun MusicHomeScreen() {
                         onPlay = play, shuffle = shuffle, emptyText = "Keine Musik gefunden.",
                     )
                 }
-                view == MusicView.LISTS -> MusicSavedLists(lists, onPlay = { playSaved(ctx, it, shuffle) })
+                view == MusicView.LISTS -> MusicSavedLists(lists, onPlay = { usage.hit(it.name, it.name, "LIST"); playSaved(ctx, it, shuffle) })
                 openGroup != null -> {
                     TextButton(
                         onClick = { openKey = null },
@@ -282,7 +305,7 @@ fun MusicHomeScreen() {
                         items(groups, key = { it.key }) { g ->
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .clickable(onClickLabel = "${g.title} öffnen") { openKey = g.key }
+                                    .clickable(onClickLabel = "${g.title} öffnen") { usage.hit(g.key, g.title, view.name); openKey = g.key }
                                     .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp)
                             ) {
                                 Text(g.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
