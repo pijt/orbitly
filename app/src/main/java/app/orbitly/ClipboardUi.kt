@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -76,7 +77,15 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
         ClipboardWatcher.setRetentionDays(context, days)
     }
 
-    LazyColumn(modifier.fillMaxSize()) {
+    // Beim Suchen und Filtern Suchfeld und Treffer nach oben holen: Bei offener Tastatur lägen sie sonst unter dem Bildrand.
+    val listState = rememberLazyListState()
+    var firstRun by remember { mutableStateOf(true) }
+    LaunchedEffect(filter, mode) {
+        if (firstRun) firstRun = false
+        else listState.scrollToItem(1 + (if (confirmClear) 1 else 0) + (if (showSettings) 1 else 0))
+    }
+
+    LazyColumn(modifier.fillMaxSize(), state = listState) {
         item(key = "head") {
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

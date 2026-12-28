@@ -54,7 +54,7 @@ class Runde12ClipboardFilterTest {
 
                 // Suchfeld: nur der passende Eintrag bleibt
                 rule.onAllNodes(hasSetTextAction()).onFirst().performTextInput(alpha)
-                rule.waitUntil(15_000) { !rule.hasTextSafe(beta, substring = true) }
+                rule.waitUntil("beta nach Suche weg", 15_000) { !rule.hasTextSafe(beta, substring = true) }
                 assertTrue("alpha nach Suche sichtbar", rule.hasTextSafe(alpha, substring = true))
                 Thread.sleep(300)
                 TestUtil.screenshot("r12_02_zwischenablage_suche")
@@ -62,7 +62,7 @@ class Runde12ClipboardFilterTest {
                 // Suche leeren, Filter "Angeheftet": der angeheftete Eintrag bleibt sichtbar
                 rule.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("")
                 rule.onAllNodesWithText("Angeheftet").onFirst().performClick()
-                rule.waitUntil(15_000) { rule.hasTextSafe(alpha, substring = true) }
+                rule.waitUntil("alpha unter Angeheftet sichtbar", 15_000) { rule.hasTextSafe(alpha, substring = true) }
                 Thread.sleep(300)
                 TestUtil.screenshot("r12_03_zwischenablage_angeheftet")
             }

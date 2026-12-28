@@ -43,7 +43,13 @@ class PickerE2ETest {
         TestUtil.eventually(15_000, "Overlay-Dienst läuft") { OverlayBus.running }
         val before = TestUtil.windowMentions()
         TestUtil.instrumentation.runOnMainSync { OverlayService.instance!!.perform(GestureAction.TEXT_PICKER) }
-        TestUtil.eventually(30_000, "Picker-Fenster erscheint") { TestUtil.windowMentions() > before }
+        runCatching { TestUtil.eventually(30_000, "Picker-Fenster erscheint") { TestUtil.windowMentions() > before } }.onFailure {
+            TestUtil.screenshot("12_text_picker_fehlt")
+            var now = emptyList<PickBox>()
+            TestUtil.instrumentation.runOnMainSync { now = FloatAccessibilityService.instance?.readScreenText().orEmpty() }
+            val windows = TestUtil.shell("dumpsys window windows").lines().filter { l -> "Window #" in l }.joinToString(" | ") { l -> l.trim() }
+            throw AssertionError("${it.message}: vorher=$before jetzt=${TestUtil.windowMentions()} Texte=${boxes.size}/${now.size} Fenster=$windows")
+        }
         Thread.sleep(800)
         TestUtil.screenshot("12_text_picker")
     }
