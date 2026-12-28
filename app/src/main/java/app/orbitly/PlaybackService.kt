@@ -13,6 +13,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.provider.OpenableColumns
 import androidx.media3.common.Player
 
 /** Reine Logik des Wiedergabedienstes (testbar). */
@@ -41,6 +42,66 @@ object PlaybackLogic {
 
     /** Titel für die Benachrichtigung; leer -> Ersatztext. */
     fun title(t: String?): String = t?.trim().takeUnless { it.isNullOrEmpty() } ?: "Wiedergabe"
+
+    /** Titel des laufenden Eintrags: Titel aus der Datei, sonst Dateiname, sonst aus der Adresse. Reine Nummern (MediaStore-Ids) sagen nichts aus. */
+    fun itemTitle(metaTitle: String?, fileName: String?, uri: String): String {
+        metaTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        fileName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val fromUri = PlayerHomeLogic.titleFromUri(uri)
+        return if (fromUri.all { it.isDigit() }) title(null) else title(fromUri)
+    }
+
+    /** true = Knopf zeigt „Pause“; auch während des Nachladens, damit sich die Wiedergabe dann anhalten lässt. */
+    fun showsPause(isPlaying: Boolean, playerState: Int, playWhenReady: Boolean): Boolean =
+        isPlaying || (playerState == Player.STATE_BUFFERING && playWhenReady)
+
+    fun showsPause(p: Player): Boolean = showsPause(p.isPlaying, p.playbackState, p.playWhenReady)
+
+    /** Startet die Wiedergabe auch nach dem Ende (von vorn) und nach einem Fehler (neuer Versuch). */
+    fun play(p: Player) {
+        when (p.playbackState) {
+            Player.STATE_ENDED -> p.seekToDefaultPosition()
+            Player.STATE_IDLE -> p.prepare()
+            else -> Unit
+        }
+        p.play()
+    }
+
+    fun toggle(p: Player) { if (showsPause(p)) p.pause() else play(p) }
+
+    /** Tasten der Sitzung; „Vorheriger/Nächster Titel“ nur, wenn es einen gibt. */
+    fun sessionActions(hasPrevious: Boolean, hasNext: Boolean): Long {
+        var a = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_STOP or PlaybackState.ACTION_SEEK_TO
+        if (hasPrevious) a = a or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if (hasNext) a = a or PlaybackState.ACTION_SKIP_TO_NEXT
+        return a
+    }
+}
+
+/** Anzeigename des laufenden Eintrags; der Dateiname wird je Eintrag nur einmal nachgeschlagen. Nur im Hauptthread nutzen. */
+internal object PlaybackTitles {
+    private var uri: String? = null
+    private var fileName: String? = null
+    private var hidden = false
+
+    /** [outsideApp] = Text ist außerhalb der App sichtbar (Benachrichtigung, Sperrbildschirm): dort im Privat-Modus nur neutral. */
+    fun of(context: Context, p: Player, outsideApp: Boolean): String {
+        val u = p.currentMediaItem?.localConfiguration?.uri ?: return PlaybackLogic.title(null)
+        val key = u.toString()
+        if (key != uri) {
+            fileName = if (u.scheme != "content") null else runCatching {
+                context.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+            HideRules.init(context)
+            hidden = HideRules.matchesUriResolvedRaw(context, key, fileName)
+            uri = key
+        }
+        val neutral = if (PrivateMode.active) outsideApp else hidden
+        return if (neutral) PlaybackLogic.title(null) else PlaybackLogic.itemTitle(p.mediaMetadata.title?.toString(), fileName, key)
+    }
 }
 
 /** Vordergrunddienst für Hintergrund-Wiedergabe (Framework-MediaSession, Notification.MediaStyle). */
@@ -63,14 +124,15 @@ class PlaybackService : Service() {
         )
         session = MediaSession(this, "OrbitlyPlayback").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { player()?.play(); refresh() }
+                override fun onPlay() { player()?.let { PlaybackLogic.play(it) }; refresh() }
                 override fun onPause() { player()?.pause(); refresh() }
                 override fun onSkipToNext() { player()?.seekToNextMediaItem() }
                 override fun onSkipToPrevious() { player()?.seekToPreviousMediaItem() }
                 override fun onSeekTo(pos: Long) {
                     player()?.let { it.seekTo(PlaybackLogic.clampSeek(pos, it.duration)); refresh() }
                 }
-                override fun onStop() { stopSelf() }
+                // Ohne Pause liefe der Ton weiter, während die Steuerung verschwindet.
+                override fun onStop() { player()?.pause(); stopSelf() }
             })
             isActive = true
         }
@@ -80,10 +142,10 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            PlaybackLogic.ACTION_PLAY_PAUSE -> player()?.let { if (it.isPlaying) it.pause() else it.play() }
+            PlaybackLogic.ACTION_PLAY_PAUSE -> player()?.let { PlaybackLogic.toggle(it) }
             PlaybackLogic.ACTION_NEXT -> player()?.seekToNextMediaItem()
             PlaybackLogic.ACTION_PREV -> player()?.seekToPreviousMediaItem()
-            PlaybackLogic.ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            PlaybackLogic.ACTION_STOP -> { player()?.pause(); stopSelf(); return START_NOT_STICKY }
             else -> intent?.getStringExtra(EXTRA_TITLE)?.let { title = PlaybackLogic.title(it) }
         }
         val p = player()
@@ -98,6 +160,7 @@ class PlaybackService : Service() {
             p.addListener(listener)
             attached = p
         }
+        title = PlaybackTitles.of(this, p, outsideApp = true)
         if (!startForegroundCompat(build(p))) return START_NOT_STICKY
         refresh()
         return START_NOT_STICKY
@@ -116,6 +179,7 @@ class PlaybackService : Service() {
     private fun refresh() {
         val p = player()
         if (p == null) { stopSelf(); return }
+        title = PlaybackTitles.of(this, p, outsideApp = true)
         session?.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -124,11 +188,7 @@ class PlaybackService : Service() {
         )
         session?.setPlaybackState(
             PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP or
-                        PlaybackState.ACTION_SEEK_TO
-                )
+                .setActions(PlaybackLogic.sessionActions(p.hasPreviousMediaItem(), p.hasNextMediaItem()))
                 .setState(
                     PlaybackLogic.sessionState(p.playbackState, p.playWhenReady),
                     p.currentPosition.coerceAtLeast(0L),
@@ -149,7 +209,7 @@ class PlaybackService : Service() {
         Notification.Action.Builder(Icon.createWithResource(this, icon), label, pending(act, code)).build()
 
     private fun build(p: Player?): Notification {
-        val playing = p?.isPlaying == true
+        val playing = p != null && PlaybackLogic.showsPause(p)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, VideoPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -160,12 +220,12 @@ class PlaybackService : Service() {
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
-            .addAction(action(android.R.drawable.ic_media_previous, "Zurück", PlaybackLogic.ACTION_PREV, 1))
+            .addAction(action(android.R.drawable.ic_media_previous, "Vorheriger Titel", PlaybackLogic.ACTION_PREV, 1))
             .addAction(
                 if (playing) action(android.R.drawable.ic_media_pause, "Pause", PlaybackLogic.ACTION_PLAY_PAUSE, 2)
                 else action(android.R.drawable.ic_media_play, "Wiedergabe", PlaybackLogic.ACTION_PLAY_PAUSE, 2)
             )
-            .addAction(action(android.R.drawable.ic_media_next, "Vor", PlaybackLogic.ACTION_NEXT, 3))
+            .addAction(action(android.R.drawable.ic_media_next, "Nächster Titel", PlaybackLogic.ACTION_NEXT, 3))
         val style = Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2)
         session?.let { style.setMediaSession(it.sessionToken) }
         b.setStyle(style)

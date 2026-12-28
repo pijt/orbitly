@@ -3,13 +3,16 @@ package app.orbitly
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +21,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -52,57 +58,114 @@ object BackupIo {
     }
 }
 
+/** Gelesene, noch nicht übernommene Sicherung; wartet auf die Bestätigung. */
+private class BackupPending(val data: Map<String, Map<String, Any>>, val createdAt: Long?)
+
 @Composable
 fun BackupPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<BackupPending?>(null) }
+
+    fun show(text: String, isError: Boolean) { message = text; failed = isError }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
-            message = try {
+            busy = true
+            show("Sicherung wird gespeichert …", isError = false)
+            try {
                 withContext(Dispatchers.IO) {
                     val json = BackupLogic.toJson(BackupIo.readAll(context), System.currentTimeMillis())
                     context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 }
-                "Sicherung gespeichert."
+                show("Sicherung gespeichert.", isError = false)
             } catch (e: Exception) {
-                "Sichern fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}"
+                show("Die Sicherung konnte nicht gespeichert werden. Wähle einen anderen Ordner oder prüfe den freien Speicher.", isError = true)
             }
+            busy = false
         }
     }
     val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            message = try {
-                withContext(Dispatchers.IO) {
+            busy = true
+            show("Sicherung wird gelesen …", isError = false)
+            try {
+                val read = withContext(Dispatchers.IO) {
                     val text = context.contentResolver.openInputStream(uri)!!.use { String(it.readBytes(), Charsets.UTF_8) }
-                    BackupIo.write(context, BackupLogic.parse(text))
+                    BackupPending(data = BackupLogic.parse(text), createdAt = BackupPreviewLogic.createdAt(text))
                 }
-                "Sicherung wiederhergestellt. Bitte starte die App und die Dienste (schwebender Button) neu."
+                if (BackupPreviewLogic.areas(read.data).isEmpty()) {
+                    show("Diese Sicherung enthält keine Einstellungen. Es wurde nichts geändert.", isError = true)
+                } else {
+                    show("", isError = false)
+                    pending = read
+                }
             } catch (e: BackupLogic.InvalidBackup) {
-                e.message ?: "Ungültige Sicherung."
+                show(e.message ?: "Das ist keine Sicherung von Orbitly.", isError = true)
             } catch (e: Exception) {
-                "Wiederherstellen fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}"
+                show("Die Datei konnte nicht gelesen werden. Prüfe, ob sie noch vorhanden ist, und wähle sie noch einmal aus.", isError = true)
             }
+            busy = false
         }
     }
 
-    Text(
-        "Sichert alle Einstellungen der App in eine JSON-Datei und stellt sie wieder her. Beim Wiederherstellen werden vorhandene Werte überschrieben. Gespeicherte Passwörter der Netzwerk-Verbindungen sind an dieses Gerät gebunden: Passwörter müssen neu eingegeben werden.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = {
-                val date = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
-                saver.launch(BackupLogic.suggestedName(date))
-            },
-            modifier = Modifier.weight(1f),
-        ) { Text("Sichern") }
-        OutlinedButton(
-            onClick = { opener.launch(arrayOf("application/json", "*/*")) },
-            modifier = Modifier.weight(1f),
-        ) { Text("Wiederherstellen") }
+    fun restore(p: BackupPending) {
+        scope.launch {
+            busy = true
+            show("Sicherung wird übernommen …", isError = false)
+            try {
+                withContext(Dispatchers.IO) { BackupIo.write(context, p.data) }
+                show("Sicherung wiederhergestellt. Starte dein Gerät einmal neu, damit alle Einstellungen gelten.", isError = false)
+            } catch (e: Exception) {
+                show("Die Sicherung wurde nicht vollständig übernommen. Versuche es noch einmal.", isError = true)
+            }
+            busy = false
+        }
     }
-    if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium)
+
+    pending?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Sicherung wiederherstellen?") },
+            text = {
+                Text(
+                    BackupPreviewLogic.question(areas = BackupPreviewLogic.areas(p.data), createdAt = p.createdAt),
+                    Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = { TextButton(onClick = { pending = null; restore(p) }) { Text("Überschreiben") } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Abbrechen") } },
+        )
+    }
+
+    Text("Sichert alle Einstellungen der App in eine Datei. Damit kannst du sie später oder auf einem anderen Gerät wiederherstellen.")
+    SettingsHint(
+        "Die Datei ist nicht verschlüsselt und enthält auch Verläufe und Ordnernamen. Bewahre sie so auf, dass nur du sie öffnen kannst. " +
+            "Passwörter von Netzwerk-Verbindungen gelten nur auf diesem Gerät und müssen nach dem Wiederherstellen neu eingegeben werden.",
+    )
+    Button(
+        onClick = {
+            val date = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
+            saver.launch(BackupLogic.suggestedName(date))
+        },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) { Text("Sichern") }
+    OutlinedButton(
+        onClick = { opener.launch(arrayOf("application/json", "*/*")) },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) { Text("Wiederherstellen") }
+    SettingsHint("Vor dem Überschreiben siehst du, welche Einstellungen betroffen sind, und kannst noch abbrechen.")
+    if (message.isNotEmpty()) {
+        Text(
+            message,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }

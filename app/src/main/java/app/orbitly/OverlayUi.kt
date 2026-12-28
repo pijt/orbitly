@@ -288,13 +288,13 @@ fun MainWindowContent(
                 ),
         ) {
             if (chrome) {
-            // Kopfzeile: 44 dp, muss zu headerPx im Service passen
+            // Kopfzeile: 48 dp, muss zu headerPx im Service passen
             BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = WindowChromeLogic.compactHeader(maxWidth.value)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(48.dp)
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

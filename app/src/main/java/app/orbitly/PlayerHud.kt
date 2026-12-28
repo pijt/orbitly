@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -17,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -192,9 +194,9 @@ fun PlayerHudOverlay(state: PlayerHudState?, modifier: Modifier = Modifier) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(state.text, color = Color.White)
+        Text(state.text, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 280.dp))
         state.fraction?.let {
-            LinearProgressIndicator(progress = { it }, modifier = Modifier.padding(top = 8.dp).width(140.dp))
+            LinearProgressIndicator(progress = { it }, color = Color.White, trackColor = Color(0x66FFFFFF), modifier = Modifier.padding(top = 8.dp).width(140.dp))
         }
     }
 }
@@ -240,14 +242,15 @@ fun FastSpeedBar(speed: Float, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("0,2x", color = Color.White)
             androidx.compose.foundation.Canvas(
-                Modifier.padding(horizontal = 12.dp).width(220.dp).height(24.dp)
+                // Auf schmalen Displays oder bei großer Schrift gibt die Leiste nach, nicht die Beschriftung.
+                Modifier.weight(1f, fill = false).padding(horizontal = 12.dp).width(220.dp).height(24.dp)
             ) {
                 val cy = size.height / 2
-                drawLine(Color(0x66FFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 8f)
+                drawLine(Color(0x66FFFFFF), Offset(0f, cy), Offset(size.width, cy), strokeWidth = 3.dp.toPx())
                 FastSpeedMath.TICKS.forEach { tk ->
-                    drawCircle(Color.White, 5f, Offset(size.width * FastSpeedMath.fraction(tk), cy))
+                    drawCircle(Color.White, 2.5.dp.toPx(), Offset(size.width * FastSpeedMath.fraction(tk), cy))
                 }
-                drawCircle(accent, 12f, Offset(size.width * FastSpeedMath.fraction(speed), cy))
+                drawCircle(accent, 7.dp.toPx(), Offset(size.width * FastSpeedMath.fraction(speed), cy))
             }
             Text("8x", color = accent)
         }

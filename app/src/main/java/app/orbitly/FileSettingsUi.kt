@@ -10,11 +10,9 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -27,10 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
@@ -132,33 +127,22 @@ object FileSettings {
     }
 }
 
+/** Knopf mit Auswahlmenü direkt darunter; der aktuelle Wert steht auf dem Knopf. */
 @Composable
-private fun FsCheck(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = checked, onCheckedChange = null)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+private fun FsMenu(label: String, open: Boolean, onOpen: (Boolean) -> Unit, items: @Composable () -> Unit) {
+    Box {
+        OutlinedButton(onClick = { onOpen(true) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(label) }
+        DropdownMenu(expanded = open, onDismissRequest = { onOpen(false) }) { items() }
     }
-}
-
-@Composable
-private fun FsHelp(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 48.dp, bottom = 6.dp))
 }
 
 /** Abschnitte der Dateimanager-Einstellungen (Sprungziele und Suchbegriffe). */
 val FileSettingsGroups = listOf(
     SettingsGroup("zugriff", "Zugriff auf alle Dateien", listOf("berechtigung", "speicher", "erlaubnis", "systemseite")),
-    SettingsGroup("versteckt", "Versteckte Dateien", listOf("punkt", "unsichtbar")),
+    SettingsGroup("versteckt", "Versteckte Dateien", listOf("punkt", "unsichtbar", "verborgen", "ausgeblendet")),
     SettingsGroup("ansicht", "Ansicht", listOf("raster", "liste", "ordner zuerst", "standardansicht")),
     SettingsGroup("tabs", "Tabs", listOf("wiederherstellen", "neustart")),
-    SettingsGroup("papierkorb", "Papierkorb", listOf("löschen", "bestätigen", "leeren", "endgültig")),
+    SettingsGroup("papierkorb", "Papierkorb", listOf("löschen", "gelöscht", "bestätigen", "nachfragen", "leeren", "endgültig")),
     SettingsGroup("sortierung", "Sortierung", listOf("standardsortierung", "aufsteigend", "absteigend", "name", "datum")),
     SettingsGroup("einheit", "Größen-Einheit", listOf("kb", "mb", "byte", "dateigröße")),
     SettingsGroup("startverhalten", "Startverhalten", listOf("startseite", "favoriten", "zuletzt", "schnellzugriff", "speicherorte", "beim öffnen")),
@@ -196,52 +180,41 @@ fun FileSettingsPanel(jumpTo: String? = null) {
     val homeOn = remember { mutableStateMapOf<FmHomeSection, Boolean>().also { m -> FmHomeSection.values().forEach { m[it] = FileHomePrefs.sectionOn(c, it) } } }
 
     val find = rememberSettingsFind(FileSettingsGroups, jumpTo)
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Dateimanager", style = MaterialTheme.typography.titleMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SettingsSearchField(find)
         SettingsGroupBlock(find, "zugriff", spacing = 4.dp) {
         Text(
-            if (allFiles) "Zugriff auf alle Dateien: erteilt" else "Zugriff auf alle Dateien: nicht erteilt",
+            if (allFiles) "✓ Zugriff auf alle Dateien: erteilt" else "✕ Zugriff auf alle Dateien: nicht erteilt",
             style = MaterialTheme.typography.bodyMedium,
         )
-        FsHelp("Ohne diesen Zugriff sieht der Dateimanager nur Medien und App-Ordner, nicht alle Ordner des Speichers.")
-        if (!allFiles) OutlinedButton(onClick = { FileSettings.openAllFilesAccess(c) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Systemseite öffnen") }
+        SettingsHint("Ohne diesen Zugriff sieht der Dateimanager nur Medien und App-Ordner, nicht alle Ordner des Speichers.")
+        if (!allFiles) OutlinedButton(onClick = { FileSettings.openAllFilesAccess(c) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Erlaubnis öffnen") }
         }
         SettingsGroupBlock(find, "versteckt", spacing = 4.dp) {
-        FsCheck("Versteckte Dateien zeigen", hidden) { hidden = it; FileSettings.setBool(c, "fm_show_hidden", it) }
-        FsHelp("Zeigt Dateien und Ordner, deren Name mit einem Punkt beginnt.")
+        SwitchRow("Versteckte Dateien zeigen", hidden, hint = "Zeigt Dateien und Ordner, deren Name mit einem Punkt beginnt.") { hidden = it; FileSettings.setBool(c, "fm_show_hidden", it) }
         }
         SettingsGroupBlock(find, "ansicht", spacing = 4.dp) {
-        FsCheck("Standardansicht: Raster", grid) { grid = it; FmPrefs.saveGrid(c, it); FileSettings.notifyChanged() }
-        FsHelp("Gilt beim ersten Start und nach dem Zurücksetzen; sonst gilt die zuletzt gewählte Ansicht.")
-        FsCheck("Ordner zuerst", first) { first = it; FileSettings.setBool(c, "fm_folders_first", it) }
-        FsHelp("Ordner stehen vor den Dateien, unabhängig von der Sortierung.")
+        SwitchRow("Dateien als Raster zeigen", grid, hint = "Gilt beim ersten Start und nach dem Zurücksetzen; sonst gilt die zuletzt gewählte Ansicht.") { grid = it; FmPrefs.saveGrid(c, it); FileSettings.notifyChanged() }
+        SwitchRow("Ordner zuerst", first, hint = "Ordner stehen vor den Dateien, unabhängig von der Sortierung.") { first = it; FileSettings.setBool(c, "fm_folders_first", it) }
         }
         SettingsGroupBlock(find, "tabs", spacing = 4.dp) {
-        FsCheck("Tabs nach Neustart wiederherstellen", restore) { restore = it; FileSettings.setBool(c, "fm_restore_tabs", it) }
-        FsHelp("Beim nächsten Öffnen erscheinen die zuletzt offenen Tabs wieder.")
+        SwitchRow("Tabs nach Neustart wiederherstellen", restore, hint = "Beim nächsten Öffnen erscheinen die zuletzt offenen Tabs wieder.") { restore = it; FileSettings.setBool(c, "fm_restore_tabs", it) }
         }
         SettingsGroupBlock(find, "papierkorb", spacing = 4.dp) {
-        FsCheck("Papierkorb verwenden", trash) { trash = it; FileSettings.setBool(c, "fm_trash_enabled", it) }
-        FsHelp("Gelöschtes wandert in den Papierkorb des Datenträgers; aus, löscht endgültig.")
-        OutlinedButton(onClick = { daysMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Papierkorb leeren nach: ${FileSettingsLogic.trashRetentionLabel(trashDays)}") }
-        DropdownMenu(expanded = daysMenu, onDismissRequest = { daysMenu = false }) {
+        SwitchRow("Papierkorb verwenden", trash, hint = "An: Gelöschtes landet im Papierkorb und lässt sich zurückholen. Aus: Gelöschtes ist sofort endgültig weg.") { trash = it; FileSettings.setBool(c, "fm_trash_enabled", it) }
+        FsMenu("Papierkorb leeren nach: ${FileSettingsLogic.trashRetentionLabel(trashDays)}", open = daysMenu, onOpen = { daysMenu = it }) {
             FileSettingsLogic.trashRetentionOptions.forEach { d ->
                 DropdownMenuItem(text = { Text(FileSettingsLogic.trashRetentionLabel(d)) }, onClick = {
                     trashDays = d; FileSettings.setTrashRetentionDays(c, d); daysMenu = false
                 })
             }
         }
-        FsHelp("Aus (Standard): nichts wird automatisch gelöscht. Sonst werden Einträge nach der gewählten Zeit endgültig entfernt.")
-        FsCheck("Beim Löschen bestätigen", confirm) { confirm = it; FileSettings.setBool(c, "fm_confirm_delete", it) }
-        FsHelp("Fragt vor dem Löschen nach.")
+        SettingsHint("Aus (Standard): nichts wird automatisch gelöscht. Sonst werden Einträge nach der gewählten Zeit endgültig entfernt.")
+        SwitchRow("Beim Löschen bestätigen", confirm, hint = if (!confirm && !trash) "Achtung: Ohne Papierkorb und ohne Nachfrage ist Gelöschtes sofort endgültig weg." else "Fragt vor dem Löschen nach.") { confirm = it; FileSettings.setBool(c, "fm_confirm_delete", it) }
 
         }
         SettingsGroupBlock(find, "sortierung", spacing = 4.dp) {
-        OutlinedButton(onClick = { sortMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text("Standardsortierung: ${sort.key.label} ${if (sort.ascending) "aufsteigend" else "absteigend"}")
-        }
-        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+        FsMenu("Standardsortierung: ${sort.key.label} ${if (sort.ascending) "aufsteigend" else "absteigend"}", open = sortMenu, onOpen = { sortMenu = it }) {
             FmSortKey.values().filter { FmSortExt.usableAsDefault(it) }.forEach { k ->
                 DropdownMenuItem(text = { Text(k.label) }, onClick = {
                     sort = sort.copy(key = k); FmPrefs.saveSort(c, sort); FileSettings.notifyChanged(); sortMenu = false
@@ -255,8 +228,7 @@ fun FileSettingsPanel(jumpTo: String? = null) {
 
         }
         SettingsGroupBlock(find, "einheit", spacing = 4.dp) {
-        OutlinedButton(onClick = { unitMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Größen-Einheit: ${unit.label}") }
-        DropdownMenu(expanded = unitMenu, onDismissRequest = { unitMenu = false }) {
+        FsMenu("Größen-Einheit: ${unit.label}", open = unitMenu, onOpen = { unitMenu = it }) {
             FmSizeUnit.values().forEach { u ->
                 DropdownMenuItem(text = { Text(u.label) }, onClick = {
                     unit = u; FileSettings.setString(c, "fm_size_unit", u.name); unitMenu = false
@@ -266,26 +238,25 @@ fun FileSettingsPanel(jumpTo: String? = null) {
 
         }
         SettingsGroupBlock(find, "startverhalten", spacing = 4.dp) {
-        OutlinedButton(onClick = { startModeMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Beim Öffnen: ${startMode.label}") }
-        DropdownMenu(expanded = startModeMenu, onDismissRequest = { startModeMenu = false }) {
+        FsMenu("Beim Öffnen: ${startMode.label}", open = startModeMenu, onOpen = { startModeMenu = it }) {
             FmStartMode.values().forEach { m ->
                 DropdownMenuItem(text = { Text(m.label) }, onClick = {
                     startMode = m; FileHomePrefs.setMode(c, m); startModeMenu = false
                 })
             }
         }
-        FsHelp(startMode.help)
-        Text("Abschnitte der Startseite", style = MaterialTheme.typography.bodyMedium)
+        SettingsHint(startMode.help)
+        SettingsHeading("Abschnitte der Startseite")
         FmHomeSection.values().forEach { sec ->
-            FsCheck(sec.label, homeOn[sec] == true) { homeOn[sec] = it; FileHomePrefs.setSection(c, sec, it) }
+            SwitchRow(sec.label, homeOn[sec] == true) { homeOn[sec] = it; FileHomePrefs.setSection(c, sec, it) }
         }
         }
         SettingsGroupBlock(find, "start", spacing = 4.dp) {
         OutlinedTextField(
             value = start,
             onValueChange = { start = it; FileSettings.setString(c, "fm_start_dir", it.trim()) },
-            label = { Text("Start-Ordner (leer = Hauptspeicher)") },
-            supportingText = { Text("Ist der Ordner nicht vorhanden, öffnet der Hauptspeicher.") },
+            label = { Text("Start-Ordner") },
+            supportingText = { Text("Zum Beispiel /storage/emulated/0/Download. Leer oder nicht vorhanden: Der Hauptspeicher wird geöffnet.") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

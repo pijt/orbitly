@@ -5,24 +5,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.min
@@ -61,12 +60,13 @@ fun GesturePreviewBox(modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.outline
     Column(modifier) {
-        Text("Vorschau: auf der Fläche wischen", style = MaterialTheme.typography.titleSmall)
+        SettingsHeading("Ausprobieren: auf der Fläche wischen")
         Canvas(
             Modifier
                 .fillMaxWidth()
                 .height(180.dp)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                .semantics { contentDescription = "Testfläche für Wischgesten" }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -99,7 +99,7 @@ fun GesturePreviewBox(modifier: Modifier = Modifier) {
         }
         val d = delta
         val text = if (d == null) {
-            "Der Kreis zeigt den Mindestweg. Weiter als der Kreis löst eine Wisch-Geste aus."
+            "Wische über den Kreis hinaus, dann zählt es als Wischen. Kürzer zählt als Tippen. Hier wird nichts ausgelöst."
         } else {
             GesturePreviewLogic.resultText(
                 GestureTuning.classifyRelease(d.x, d.y, slop.toInt(), sens, eight),
@@ -114,8 +114,9 @@ fun GesturePreviewBox(modifier: Modifier = Modifier) {
 @Composable
 fun GestureHapticSwitch() {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Tick, sobald ein Wischen erkannt ist (nur bei eingeschalteter Vibration)", Modifier.weight(1f))
-        Switch(checked = AppSettings.swipeHaptic, onCheckedChange = { AppSettings.setSwipeHaptic(context, it) })
-    }
+    SwitchRow(
+        "Vibrieren beim Wischen",
+        AppSettings.swipeHaptic,
+        hint = "Kurzes Vibrieren, sobald ein Wischen erkannt ist. Wirkt nur, wenn unter „Flow-Button“ die Vibration eingeschaltet ist.",
+    ) { AppSettings.setSwipeHaptic(context, it) }
 }

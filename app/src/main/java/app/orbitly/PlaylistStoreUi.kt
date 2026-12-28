@@ -1,8 +1,11 @@
 package app.orbitly
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -41,6 +44,7 @@ fun PlaylistNameDialog(title: String, initial: String, error: String?, onConfirm
 }
 
 /** Verwaltung der gespeicherten Listen: laden, umbenennen, löschen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaylistManagerDialog(
     lists: List<SavedPlaylist>,
@@ -54,15 +58,15 @@ fun PlaylistManagerDialog(
         onDismissRequest = onDismiss,
         title = { Text("Gespeicherte Listen") },
         text = {
-            if (lists.isEmpty()) Text("Es sind noch keine Listen gespeichert.")
+            if (lists.isEmpty()) Text("Es sind noch keine Listen gespeichert. Mit „Speichern“ legst du die aktuelle Liste hier ab.")
             else LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(lists, key = { it.name }) { l ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text("${l.name} (${l.paths.size})", style = MaterialTheme.typography.bodyLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = { onLoad(l) }) { Text("Laden") }
-                            TextButton(onClick = { onRename(l) }) { Text("Umbenennen") }
-                            TextButton(onClick = { confirmDelete = l }) { Text("Löschen") }
+                        Text(l.name + (if (l.paths.size == 1) " (1 Eintrag)" else " (${l.paths.size} Einträge)"), style = MaterialTheme.typography.bodyLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { onLoad(l) }, modifier = Modifier.semantics { contentDescription = "Laden: ${l.name}" }) { Text("Laden") }
+                            TextButton(onClick = { onRename(l) }, modifier = Modifier.semantics { contentDescription = "Umbenennen: ${l.name}" }) { Text("Umbenennen") }
+                            TextButton(onClick = { confirmDelete = l }, modifier = Modifier.semantics { contentDescription = "Löschen: ${l.name}" }) { Text("Löschen") }
                         }
                         HorizontalDivider()
                     }

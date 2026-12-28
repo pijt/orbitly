@@ -28,6 +28,9 @@ class LongScreenshot(
         private const val MAX_FRAMES = 12
         private const val MAX_HEIGHT = 16000
         private const val SETTLE_MS = 700L
+
+        /** Meldet Android das Ende einer Wischgeste nicht, geht es nach dieser Zeit mit den Bildern bis dahin zu Ende. */
+        private const val SWIPE_TIMEOUT_MS = 3000L
     }
 
     private val frames = mutableListOf<Bitmap>()
@@ -49,13 +52,25 @@ class LongScreenshot(
             finish()
             return
         }
+        // Genau eine Antwort je Wisch zählt: die der Geste oder das Zeitlimit.
+        var answered = false
+        val timeout = Runnable {
+            if (!answered) {
+                answered = true
+                finish()
+            }
+        }
+        handler.postDelayed(timeout, SWIPE_TIMEOUT_MS)
         a11y.scrollDown(capture.screenWidth, capture.screenHeight) { ok ->
+            if (answered) return@scrollDown
+            answered = true
+            handler.removeCallbacks(timeout)
             if (!ok) {
                 finish()
             } else {
                 handler.postDelayed({
                     val next = capture.grab()
-                    if (next == null || isSame(frames.last(), next)) {
+                    if (next == null || !fits(next) || isSame(frames.last(), next)) {
                         next?.recycle()
                         finish()
                     } else {
@@ -66,6 +81,10 @@ class LongScreenshot(
             }
         }
     }
+
+    /** Nach einer Drehung hat das Bild andere Maße und lässt sich nicht anfügen. */
+    private fun fits(next: Bitmap): Boolean =
+        next.width == frames[0].width && next.height == frames[0].height && bottom <= next.height
 
     private fun finish() {
         Thread {

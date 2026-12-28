@@ -10,6 +10,8 @@ import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import java.io.IOException
@@ -21,6 +23,8 @@ import kotlin.math.min
 /** Speichert Screenshots und Videos in Bilder/Orbitly und Filme/Orbitly und teilt Bilder. */
 object ScreenshotStore {
 
+    const val SAVE_FAILED = "Speichern fehlgeschlagen. Ist noch genug Speicher frei?"
+
     /** Paket der App, aus der der Screenshot stammt. Wird für das Wasserzeichen gebraucht. */
     @Volatile
     var watermarkPackage: String? = null
@@ -29,7 +33,29 @@ object ScreenshotStore {
      * Gibt die Adresse des gespeicherten Bildes zurück oder null bei einem Fehler.
      * [name] ist optional (zum Beispiel für Serien); ohne Angabe gilt [imageName] mit der aktuellen Zeit.
      */
-    fun save(context: Context, bitmap: Bitmap, name: String? = null): Uri? {
+    fun save(context: Context, bitmap: Bitmap, name: String? = null): Uri? = try {
+        write(context, bitmap, name)
+    } catch (e: Exception) {
+        // z. B. Speicher voll oder Medienbibliothek nicht erreichbar
+        null
+    } catch (e: OutOfMemoryError) {
+        null
+    }
+
+    /**
+     * Speichert abseits des Hauptthreads (PNG großer Bilder dauert spürbar) und meldet sich auf dem Hauptthread.
+     * [recycle]: das Bild gehört danach niemandem mehr und wird freigegeben.
+     */
+    fun saveAsync(context: Context, bitmap: Bitmap, recycle: Boolean = false, onDone: (Uri?) -> Unit) {
+        val app = context.applicationContext
+        Thread {
+            val uri = save(app, bitmap)
+            if (recycle) bitmap.recycle()
+            Handler(Looper.getMainLooper()).post { onDone(uri) }
+        }.start()
+    }
+
+    private fun write(context: Context, bitmap: Bitmap, name: String?): Uri? {
         val toWrite = if (AppSettings.watermark) withWatermark(context, bitmap) else bitmap
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name ?: imageName(Date()))
@@ -48,7 +74,7 @@ object ScreenshotStore {
             resolver.update(uri, values, null, null)
             uri
         } catch (e: Exception) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             null
         } finally {
             // Die Kopie mit Wasserzeichen gehört dieser Funktion; das Original gehört dem Aufrufer.
@@ -114,14 +140,14 @@ object ScreenshotStore {
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        val uri = runCatching { resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) }.getOrNull() ?: return null
         val pfd = try {
             resolver.openFileDescriptor(uri, "w")
         } catch (e: Exception) {
             null
         }
         if (pfd == null) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             return null
         }
         return Pair(uri, pfd)

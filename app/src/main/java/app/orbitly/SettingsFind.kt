@@ -10,7 +10,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,9 +32,17 @@ data class SettingsGroup(val id: String, val title: String, val keywords: List<S
 object SettingsFindLogic {
     /** Leere Eingabe trifft jede Gruppe; sonst Titel oder Suchbegriff (ohne Groß-/Kleinschreibung). */
     fun matches(query: String, group: SettingsGroup): Boolean {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return true
-        return group.title.lowercase().contains(q) || group.keywords.any { it.lowercase().contains(q) }
+        return textMatches(query = query, title = group.title, keywords = group.keywords)
+    }
+
+    /** Kleinschreibung, Umlaute wie ae/oe/ue und ß wie ss, damit „Groesse“ auch „Größe“ findet. */
+    fun fold(text: String): String =
+        text.lowercase().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+
+    /** Jedes Wort der Suche muss im Titel oder in einem Suchbegriff vorkommen; leere Suche trifft immer. */
+    fun textMatches(query: String, title: String, keywords: List<String>): Boolean {
+        val texts = (keywords + title).map { fold(it) }
+        return fold(query).split(' ').filter { it.isNotBlank() }.all { word -> texts.any { word in it } }
     }
 
     /** Ids der sichtbaren Gruppen in der Reihenfolge der Seite. */
@@ -95,13 +102,7 @@ fun rememberSettingsFind(groups: List<SettingsGroup>, jumpTo: String?): Settings
 /** Suchfeld oben auf einer Einstellungsseite; zeigt bei null Treffern einen Hinweis. */
 @Composable
 fun SettingsSearchField(state: SettingsFindState) {
-    OutlinedTextField(
-        value = state.query,
-        onValueChange = { state.query = it },
-        label = { Text("In diesen Einstellungen suchen") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    SettingsQueryField(query = state.query, label = "In diesen Einstellungen suchen", onChange = { state.query = it })
     if (SettingsFindLogic.noHits(state.query, state.groups)) {
         Text("Keine Einstellung gefunden.", style = MaterialTheme.typography.bodyMedium)
     }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebChromeClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -33,6 +34,7 @@ class FileChooserActivity : ComponentActivity() {
         try {
             launcher.launch(intent)
         } catch (_: Exception) {
+            Toast.makeText(this, "Keine App gefunden, um eine Datei auszuwählen", Toast.LENGTH_LONG).show()
             deliver(null)
             finish()
         }

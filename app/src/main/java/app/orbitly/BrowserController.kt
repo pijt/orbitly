@@ -295,6 +295,15 @@ class BrowserController(private val context: Context) {
      * dann Seite zurück, dann Tab schließen. false = nichts mehr zu tun (Fenster darf schließen).
      */
     fun handleBack(): Boolean {
+        // Offene Rückfragen liegen über allem außer dem Vollbild-Video; Zurück heißt dort „Abbrechen“ bzw. „Ablehnen“.
+        if (customView == null) {
+            val js = jsDialog
+            when {
+                js != null -> { answerJsDialog(js.type == BrowserJsDialog.ALERT, null); return true }
+                permissionAsk != null -> { answerPermission(false); return true }
+                clearDialogOpen -> { clearDialogOpen = false; return true }
+            }
+        }
         return when (
             BackLogic.next(
                 customView != null, linkTarget != null, sheet, panelOpen, findOpen,
@@ -492,7 +501,7 @@ class BrowserController(private val context: Context) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = runCatching { cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
         val n = if (text.isNullOrBlank()) 0 else BrowserStore.importBookmarksHtml(text)
-        val msg = if (n > 0) "$n Lesezeichen importiert" else "In der Zwischenablage liegen keine Lesezeichen (HTML)"
+        val msg = if (n > 0) "$n Lesezeichen importiert" else "Keine neuen Lesezeichen gefunden. Kopiere zuerst den Inhalt einer exportierten Lesezeichen-Datei."
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 
@@ -527,7 +536,7 @@ class BrowserController(private val context: Context) {
 
     fun newTab(url: String? = null) {
         if (tabs.size >= MAX_TABS) {
-            Toast.makeText(context, "Mehr als $MAX_TABS Tabs sind nicht möglich", Toast.LENGTH_SHORT).show()
+            tooManyTabs()
             return
         }
         val tab = BrowserTab(context, this)
@@ -537,9 +546,17 @@ class BrowserController(private val context: Context) {
         tab.load(url ?: BrowserSettings.startUrl())
     }
 
+    private fun tooManyTabs() =
+        Toast.makeText(context, "Es sind schon $MAX_TABS Tabs offen. Schließe zuerst einen Tab.", Toast.LENGTH_LONG).show()
+
+    private fun noPage() = Toast.makeText(context, "Es ist keine Seite geöffnet.", Toast.LENGTH_SHORT).show()
+
     /** Neues Fenster, das eine Seite öffnen will (zum Beispiel Link mit target=_blank). */
     fun openPopup(message: Message) {
-        if (tabs.size >= MAX_TABS) return
+        if (tabs.size >= MAX_TABS) {
+            tooManyTabs()
+            return
+        }
         val tab = BrowserTab(context, this, started = true)
         wire(tab)
         tabs.add(tab)
@@ -588,6 +605,7 @@ class BrowserController(private val context: Context) {
         if (url.isBlank()) return
         if (BrowserStore.isBookmarked(url)) {
             BrowserStore.removeBookmark(url)
+            Toast.makeText(context, "Lesezeichen entfernt", Toast.LENGTH_SHORT).show()
         } else {
             BrowserStore.addBookmark(pageTitle.ifBlank { host }, url)
             Toast.makeText(context, "Lesezeichen gesetzt", Toast.LENGTH_SHORT).show()
@@ -595,6 +613,7 @@ class BrowserController(private val context: Context) {
     }
 
     fun copyText(text: String) {
+        if (text.isBlank()) { noPage(); return }
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Adresse", text))
         Toast.makeText(context, "Kopiert", Toast.LENGTH_SHORT).show()
@@ -602,7 +621,7 @@ class BrowserController(private val context: Context) {
 
     fun shareCurrent() {
         val url = currentUrl
-        if (url.isBlank()) return
+        if (url.isBlank()) { noPage(); return }
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
         context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
@@ -610,7 +629,7 @@ class BrowserController(private val context: Context) {
     /** Übersetzt die aktuelle Seite über Google Übersetzer. */
     fun translate() {
         val url = currentUrl
-        if (!url.startsWith("http")) return
+        if (!url.startsWith("http")) { noPage(); return }
         val target = BrowserSettings.translateLang.ifBlank { "de" }
         current.load(
             "https://translate.google.com/translate?sl=auto&tl=$target&u=" + URLEncoder.encode(url, "UTF-8"),
@@ -620,7 +639,7 @@ class BrowserController(private val context: Context) {
     fun downloadCurrent() = downloadUrl(currentUrl)
 
     fun downloadUrl(url: String) {
-        if (url.isBlank()) return
+        if (url.isBlank()) { noPage(); return }
         Downloader.enqueue(context, url, webView.settings.userAgentString, null, null)
     }
 

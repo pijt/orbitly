@@ -9,11 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,24 +23,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-@Composable
-private fun FlowSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    SwitchRow(label, checked, onChange = onChange)
-}
-
 /** Abschnitte der Flow-Button-Einstellungen (Sprungziele und Suchbegriffe). */
 val FlowSettingsGroups = listOf(
-    SettingsGroup("aussehen", "Aussehen", listOf("vorschau", "größe", "form", "symbol", "transparenz")),
-    SettingsGroup("position", "Position", listOf("andocken", "rand", "merken")),
-    SettingsGroup("leerlauf", "Leerlauf", listOf("transparenz", "ausblenden", "verzögerung")),
+    SettingsGroup("aussehen", "Aussehen", listOf("vorschau", "größe", "form", "symbol", "transparenz", "durchsichtig", "sichtbarkeit", "kugel")),
+    SettingsGroup("position", "Position", listOf("andocken", "einrasten", "rand", "merken", "verschieben")),
+    SettingsGroup("leerlauf", "Leerlauf", listOf("transparenz", "durchsichtig", "ausblenden", "verzögerung", "verschwindet", "unbenutzt")),
     SettingsGroup("vibration", "Vibration", listOf("berührung", "dauer", "haptik")),
-    SettingsGroup("tastatur", "Tastatur", listOf("ausblenden", "geöffnet")),
+    SettingsGroup("tastatur", "Tastatur", listOf("ausblenden", "geöffnet", "tippen", "schreiben")),
+    SettingsGroup("menue", "Flow-Menü", listOf("menü", "einträge", "reihenfolge", "beschriftung", "abstand", "kugel", "belegung")),
+    SettingsGroup("aufnahme", "Screenshot und Aufnahme", listOf("bildschirmfoto", "bildschirm aufnehmen", "video", "serie", "mikrofon", "ton", "wasserzeichen", "vorschau")),
 )
 
-/** Einstellungen des Flow-Buttons (Schlüssel flow_*), wirken sofort über FlowPrefs.register im Dienst. */
+/**
+ * Einstellungen des Flow-Buttons (Schlüssel flow_*), wirken sofort über FlowPrefs.register im Dienst.
+ * [capture] ist der Inhalt des Abschnitts „Screenshot und Aufnahme“, damit Suche und Sprung auch ihn finden.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FlowSettingsPanel(jumpTo: String? = null) {
+fun FlowSettingsPanel(jumpTo: String? = null, capture: @Composable () -> Unit = {}) {
     val context = LocalContext.current
     var size by remember { mutableStateOf(FlowPrefs.sizeDp(context).toFloat()) }
     var activeAlpha by remember { mutableStateOf(FlowPrefs.alpha(context)) }
@@ -64,7 +60,7 @@ fun FlowSettingsPanel(jumpTo: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingsSearchField(find)
         SettingsGroupBlock(find, "aussehen") {
-        Text("Vorschau", style = MaterialTheme.typography.titleSmall)
+        SettingsHeading("Aussehen des Buttons")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.height(FlowDock.MAX_SIZE_DP.dp).weight(1f), contentAlignment = Alignment.Center) {
                 Box(Modifier.alpha(FlowDock.alphaFor(previewIdle, activeAlpha, idleAlpha))) {
@@ -74,12 +70,13 @@ fun FlowSettingsPanel(jumpTo: String? = null) {
             FilterChip(selected = previewIdle, onClick = { previewIdle = !previewIdle }, modifier = Modifier.heightIn(min = 48.dp), label = { Text("Leerlauf zeigen") })
         }
 
-        Text("Größe: ${size.roundToInt()} dp")
-        Slider(
+        SettingsSlider(
+            title = "Größe",
+            valueText = SettingsBitsLogic.percentOf(size.roundToInt(), FlowDock.DEFAULT_SIZE_DP),
             value = size,
-            onValueChange = { size = it },
-            onValueChangeFinished = { FlowPrefs.setSizeDp(context, size.roundToInt()) },
-            valueRange = FlowDock.MIN_SIZE_DP.toFloat()..FlowDock.MAX_SIZE_DP.toFloat(),
+            range = FlowDock.MIN_SIZE_DP.toFloat()..FlowDock.MAX_SIZE_DP.toFloat(),
+            onChange = { size = it },
+            onDone = { FlowPrefs.setSizeDp(context, size.roundToInt()) },
         )
 
         Text("Form")
@@ -95,59 +92,75 @@ fun FlowSettingsPanel(jumpTo: String? = null) {
             }
         }
 
-        Text("Transparenz (aktiv): ${(activeAlpha * 100).roundToInt()} %")
-        Slider(
+        SettingsSlider(
+            title = "Sichtbarkeit",
+            valueText = "${(activeAlpha * 100).roundToInt()} %",
             value = activeAlpha,
-            onValueChange = { activeAlpha = it },
-            onValueChangeFinished = { FlowPrefs.setAlpha(context, activeAlpha) },
-            valueRange = FlowDock.MIN_ACTIVE_ALPHA..1f,
+            range = FlowDock.MIN_ACTIVE_ALPHA..1f,
+            onChange = { activeAlpha = it },
+            onDone = { FlowPrefs.setAlpha(context, activeAlpha) },
+            hint = "Je kleiner der Wert, desto durchsichtiger ist der Button.",
         )
 
         }
         SettingsGroupBlock(find, "position") {
-        FlowSwitchRow("Andocken an Bildschirmrand", dock) { dock = it; FlowPrefs.setDock(context, it) }
-        FlowSwitchRow("Position merken", rememberPos) { rememberPos = it; FlowPrefs.setRemember(context, it) }
+        SettingsHeading("Position")
+        SwitchRow("Am Bildschirmrand einrasten", dock, hint = "Nach dem Verschieben gleitet der Button an den nächsten Rand.") { dock = it; FlowPrefs.setDock(context, it) }
+        SwitchRow("Position merken", rememberPos, hint = "Der Button erscheint beim nächsten Start dort, wo du ihn zuletzt hingeschoben hast.") { rememberPos = it; FlowPrefs.setRemember(context, it) }
 
         }
         SettingsGroupBlock(find, "leerlauf") {
-        Text("Transparenz im Leerlauf: ${(idleAlpha * 100).roundToInt()} %")
-        Slider(
-            value = idleAlpha,
-            onValueChange = { idleAlpha = it },
-            onValueChangeFinished = { FlowPrefs.setIdleAlpha(context, idleAlpha) },
-            valueRange = 0.1f..1f,
-        )
-        Text("Leerlauf nach ${"%.1f".format(idleSeconds)} s")
-        Slider(
+        SettingsHeading("Leerlauf")
+        SettingsHint("Leerlauf heißt: Du hast den Button eine Weile nicht berührt.")
+        SettingsSlider(
+            title = "Leerlauf beginnt nach",
+            valueText = String.format(java.util.Locale.GERMANY, "%.1f s", idleSeconds),
             value = idleSeconds,
-            onValueChange = { idleSeconds = it },
-            onValueChangeFinished = { FlowPrefs.setIdleDelayMs(context, (idleSeconds * 1000).roundToInt()) },
-            valueRange = 0.5f..10f,
+            range = 0.5f..10f,
+            onChange = { idleSeconds = it },
+            onDone = { FlowPrefs.setIdleDelayMs(context, (idleSeconds * 1000).roundToInt()) },
         )
-        Text("Im Leerlauf ausblenden: ${(idleHide / 0.6f * 100).roundToInt()} % (zum Rand hin)")
-        Slider(
+        SettingsSlider(
+            title = "Sichtbarkeit im Leerlauf",
+            valueText = "${(idleAlpha * 100).roundToInt()} %",
+            value = idleAlpha,
+            range = 0.1f..1f,
+            onChange = { idleAlpha = it },
+            onDone = { FlowPrefs.setIdleAlpha(context, idleAlpha) },
+            hint = "Je kleiner der Wert, desto durchsichtiger ist der Button.",
+        )
+        SettingsSlider(
+            title = "Im Leerlauf hinter den Rand schieben",
+            valueText = if (idleHide <= 0f) "aus" else "${(idleHide * 100).roundToInt()} % des Buttons",
             value = idleHide,
-            onValueChange = { idleHide = it },
-            onValueChangeFinished = { FlowPrefs.setIdleHide(context, idleHide) },
-            valueRange = 0f..0.6f,
+            range = 0f..0.6f,
+            onChange = { idleHide = it },
+            onDone = { FlowPrefs.setIdleHide(context, idleHide) },
         )
 
         }
         SettingsGroupBlock(find, "vibration") {
-        FlowSwitchRow("Vibration bei Berührung", vibrate) { vibrate = it; FlowPrefs.setVibrate(context, it) }
+        SwitchRow("Vibration am Button", vibrate, hint = "Kurzes Vibrieren, zum Beispiel wenn du den Button hältst und verschieben kannst.") { vibrate = it; FlowPrefs.setVibrate(context, it) }
         if (vibrate) {
-            Text("Dauer: ${vibrateMs.roundToInt()} ms", Modifier.padding(start = 8.dp))
-            Slider(
+            SettingsSlider(
+                title = "Dauer der Vibration",
+                valueText = "${vibrateMs.roundToInt()} Millisekunden",
                 value = vibrateMs,
-                onValueChange = { vibrateMs = it },
-                onValueChangeFinished = { FlowPrefs.setVibrateMs(context, vibrateMs.roundToInt()) },
-                valueRange = FlowDock.MIN_VIBRATE_MS.toFloat()..FlowDock.MAX_VIBRATE_MS.toFloat(),
+                range = FlowDock.MIN_VIBRATE_MS.toFloat()..FlowDock.MAX_VIBRATE_MS.toFloat(),
+                onChange = { vibrateMs = it },
+                onDone = { FlowPrefs.setVibrateMs(context, vibrateMs.roundToInt()) },
             )
         }
 
         }
         SettingsGroupBlock(find, "tastatur") {
-        FlowSwitchRow("Bei geöffneter Tastatur ausblenden", hideKeyboard) { hideKeyboard = it; FlowPrefs.setHideOnKeyboard(context, it) }
+        SwitchRow("Bei geöffneter Tastatur ausblenden", hideKeyboard, hint = "Der Button verdeckt dann beim Schreiben nichts.") { hideKeyboard = it; FlowPrefs.setHideOnKeyboard(context, it) }
+        }
+        SettingsGroupBlock(find, "menue") {
+        FlowMenuEditorPanel()
+        }
+        SettingsGroupBlock(find, "aufnahme", spacing = 12.dp) {
+        capture()
         }
     }
 }

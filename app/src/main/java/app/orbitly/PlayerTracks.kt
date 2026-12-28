@@ -34,7 +34,7 @@ data class SavedTracks(val audio: SavedTrack?, val subtitle: SavedTrack?, val su
 
 /** Reine Logik (ohne Android) für das Merken der Spurwahl. */
 object TrackPrefsLogic {
-    const val NOT_SUPPORTED_HINT = "Codec nicht unterstützt"
+    const val NOT_SUPPORTED_HINT = "auf diesem Gerät nicht abspielbar"
     const val MAX_ENTRIES = 300
 
     fun describe(options: List<TrackOption>, chosen: TrackOption): SavedTrack {
@@ -84,6 +84,14 @@ object PlayerTracks {
     /** Zuletzt per loadExternalSubtitle geladene Datei (null = keine). */
     @Volatile var lastExternal: ExternalSubtitle? = null
         private set
+
+    /** Aufbereitete Datei zu [lastExternal]; daran ist erkennbar, zu welchem Eintrag sie gehört. */
+    @Volatile private var lastExternalFile: Uri? = null
+
+    /** Externe Untertitel des laufenden Eintrags; null, wenn [lastExternal] zu einem anderen Video gehört. */
+    fun externalFor(player: ExoPlayer): ExternalSubtitle? = lastExternal?.takeIf {
+        player.currentMediaItem?.localConfiguration?.subtitleConfigurations?.any { c -> c.uri == lastExternalFile } == true
+    }
 
     /** Textfarbe und Hintergrund auf die Untertitelanzeige anwenden. */
     fun applyStyle(view: PlayerView, textColor: Int, backgroundColor: Int) {
@@ -219,6 +227,7 @@ object PlayerTracks {
         player.seekTo(index, pos)
         player.playWhenReady = playing
         setSubtitlesEnabled(player, true)
+        lastExternalFile = Uri.fromFile(out)
         lastExternal = ExternalSubtitle(subtitle, extension, offsetMs, charsetName)
         return true
     }

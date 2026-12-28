@@ -7,18 +7,21 @@ import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -31,16 +34,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** „1 Eintrag“ / „n Einträge“. */
+internal fun clipCountText(n: Int): String = if (n == 1) "1 Eintrag" else "$n Einträge"
+
 /**
  * Verlauf der Zwischenablage. Antippen kopiert den Eintrag wieder in die Zwischenablage,
  * "Löschen" entfernt genau diesen Eintrag.
+ *
+ * Läuft auch im schwebenden Fenster: Dort hat ein AlertDialog kein gültiges Eltern-Fenster, deshalb stehen
+ * Rückfragen in der Liste. Alles liegt in einer scrollenden Liste, damit die Einträge auch im kleinen Fenster
+ * und mit großer Schrift erreichbar sind.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -51,134 +63,221 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
     val pinnedCount = remember(version) { ClipboardStore.pinnedCount() }
     LaunchedEffect(Unit) { ClipboardStore.purgeExpired() }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<Long?>(null) }
+    var askRetention by remember { mutableStateOf<Int?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var retention by remember { mutableStateOf(ClipboardWatcher.retentionDays(context)) }
     var exempt by remember { mutableStateOf(ClipboardWatcher.exemptAppsRaw(context)) }
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Alles löschen?") },
-            text = { Text("Alle Einträge außer den angehefteten werden entfernt. Das lässt sich nicht rückgängig machen.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val n = ClipboardStore.clearAll()
-                    confirmClear = false
-                    Toast.makeText(context, "$n Einträge gelöscht", Toast.LENGTH_SHORT).show()
-                }) { Text("Löschen") }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Abbrechen") } },
-        )
+    var shizuku by remember { mutableStateOf(ClipboardWatcher.shizukuEnabled(context)) }
+
+    fun applyRetention(days: Int) {
+        retention = days
+        askRetention = null
+        ClipboardWatcher.setRetentionDays(context, days)
     }
 
-    Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
-                val result = ClipboardWatcher.readAndReport(context)
-                if (result != ClipResult.STORED) Toast.makeText(context, ClipboardStore.status, Toast.LENGTH_LONG).show()
-            }) { Text("Jetzt übernehmen") }
-            Text(ClipboardStore.status, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-            SettingsJumpButton(SettingsSection.CLIPBOARD)
-        }
-        var shizuku by remember { mutableStateOf(ClipboardWatcher.shizukuEnabled(context)) }
-        Text(
-            "Grenze: Android erlaubt im Hintergrund kein Mitlesen. Ohne Shizuku speichert die App nur, wenn sie " +
-                "kurz den Fokus bekommt (das gelingt nicht immer). Mit Shizuku beobachtet sie das System-Log und holt den " +
-                "Text dann mit Fokus ab. Ob das auf deinem Gerät und deiner Android-Version zuverlässig klappt, " +
-                "hängt vom Hersteller ab; Einträge können fehlen.",
-            style = MaterialTheme.typography.labelSmall,
-        )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Hintergrund-Erkennung über Shizuku", modifier = Modifier.weight(1f))
-            Switch(checked = shizuku, onCheckedChange = {
-                shizuku = it
-                if (it && !ShizukuBridge.hasPermission()) ShizukuBridge.requestPermission()
-                ClipboardWatcher.setShizukuEnabled(context, it)
-            })
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showSettings = !showSettings }) {
-                Text(if (showSettings) "Aufbewahrung und Ausnahmen ausblenden" else "Aufbewahrung und Ausnahmen")
+    LazyColumn(modifier.fillMaxSize()) {
+        item(key = "head") {
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            if (PrivateMode.active) {
+                                Toast.makeText(context, "Im Privat-Modus wird nichts in den Verlauf übernommen.", Toast.LENGTH_LONG).show()
+                            } else {
+                                val result = ClipboardWatcher.readAndReport(context)
+                                if (result != ClipResult.STORED) Toast.makeText(context, ClipboardStore.status, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Jetzt übernehmen") }
+                    Text(
+                        if (PrivateMode.active) "Privat-Modus: Kopiertes wird nicht aufgezeichnet" else ClipboardStore.status,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsJumpButton(SettingsSection.CLIPBOARD)
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { showSettings = !showSettings }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (showSettings) "Optionen ausblenden" else "Optionen zeigen")
+                    }
+                    TextButton(onClick = { confirmClear = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Alles löschen") }
+                }
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { confirmClear = true }) { Text("Alles löschen") }
+        }
+        if (confirmClear) {
+            item(key = "confirm-clear") {
+                ClipConfirm(
+                    text = "Alle Einträge löschen, auch die gerade durch Suche oder Filter ausgeblendeten? Angeheftete bleiben. " +
+                        "Das lässt sich nicht rückgängig machen.",
+                    confirmLabel = "Löschen",
+                    onConfirm = {
+                        ClipboardStore.clearAll()
+                        confirmClear = false
+                        Toast.makeText(context, "Verlauf gelöscht", Toast.LENGTH_SHORT).show()
+                    },
+                    onCancel = { confirmClear = false },
+                )
+            }
         }
         if (showSettings) {
-            Text(
-                "Aufbewahrung: " + if (retention <= 0) "aus (Einträge bleiben)" else "$retention Tage (Angeheftete bleiben)",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(0 to "Aus", 1 to "1 Tag", 7 to "7 Tage", 30 to "30 Tage", 90 to "90 Tage").forEach { (d, label) ->
-                    TextButton(onClick = {
-                        retention = d
-                        ClipboardWatcher.setRetentionDays(context, d)
-                    }) { Text(if (retention == d) "[$label]" else label) }
+            item(key = "options") {
+                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Aufbewahrung", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (retention <= 0) "Einträge bleiben, bis du sie löschst." else "Ältere Einträge werden gelöscht. Angeheftete bleiben.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Aus", 1 to "1 Tag", 7 to "7 Tage", 30 to "30 Tage", 90 to "90 Tage").forEach { (d, label) ->
+                            FilterChip(
+                                selected = retention == d,
+                                onClick = { if (ClipboardStore.expiredCount(d) > 0) askRetention = d else applyRetention(d) },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    askRetention?.let { d ->
+                        ClipConfirm(
+                            text = "Damit werden Einträge, die älter als ${if (d == 1) "1 Tag" else "$d Tage"} sind, sofort gelöscht. Angeheftete bleiben. " +
+                                "Das lässt sich nicht rückgängig machen.",
+                            confirmLabel = "Löschen",
+                            onConfirm = { applyRetention(d) },
+                            onCancel = { askRetention = null },
+                        )
+                    }
+                    Text("Aufzeichnung im Hintergrund", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                    Text(
+                        "Android lässt Apps im Hintergrund die Zwischenablage nicht lesen. Es können deshalb Einträge fehlen. " +
+                            "Mit der Zusatz-App Shizuku klappt es öfter, aber nicht auf jedem Gerät.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = shizuku,
+                                role = Role.Switch,
+                                onValueChange = {
+                                    shizuku = it
+                                    if (it && !ShizukuBridge.hasPermission()) ShizukuBridge.requestPermission()
+                                    ClipboardWatcher.setShizukuEnabled(context, it)
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Hintergrund-Erkennung über Shizuku", modifier = Modifier.weight(1f).padding(end = 8.dp))
+                        Switch(checked = shizuku, onCheckedChange = null)
+                    }
+                    OutlinedTextField(
+                        value = exempt,
+                        onValueChange = {
+                            exempt = it
+                            ClipboardWatcher.setExemptAppsRaw(context, it)
+                        },
+                        label = { Text("Apps ausnehmen") },
+                        supportingText = {
+                            Text(
+                                "Technischer Name der App (Paketname), einer pro Zeile, zum Beispiel com.beispiel.app. " +
+                                    "Klappt nur mit eingeschalteter Bedienungshilfe und nicht immer: Android verrät nicht, aus welcher App ein Text kommt.",
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
-            OutlinedTextField(
-                value = exempt,
-                onValueChange = {
-                    exempt = it
-                    ClipboardWatcher.setExemptAppsRaw(context, it)
-                },
-                label = { Text("Ausnahme-Apps (Paketnamen, eine pro Zeile)") },
-                supportingText = {
-                    Text(
-                        "Nur eine Näherung: Android nennt die Quelle einer Kopie nicht. Verglichen wird mit der zuletzt " +
-                            "aktiven Vordergrund-App; das geht nur bei aktiver Bedienungshilfe.",
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
         if (showSearch) {
-            OutlinedTextField(
-                value = filter,
-                onValueChange = { filter = it },
-                label = { Text("Im Verlauf suchen (mehrere Wörter möglich)") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClipFilterMode.values().forEach { m ->
-                TextButton(onClick = { mode = m }) {
-                    Text(if (mode == m) "[${m.label}]" else m.label)
-                }
+            item(key = "search") {
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    label = { Text("Im Verlauf suchen") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                )
             }
         }
-        Text(
-            "${items.size} Einträge · $pinnedCount angeheftet · Antippen kopiert den Eintrag",
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(bottom = 4.dp),
-        )
-        if (items.isEmpty()) {
-            Text(
-                if (filter.isBlank() && mode == ClipFilterMode.ALL) {
-                    "Noch nichts aufgezeichnet. Kopiere einen Text, während der schwebende Button läuft, oder tippe oben auf „Jetzt übernehmen“, um den aktuellen Inhalt der Zwischenablage zu speichern."
-                } else {
-                    "Nichts gefunden. Ändere den Suchbegriff oder wähle oben einen anderen Filter."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(items, key = { it.id }) { entry ->
-                    ClipRow(
-                        entry = entry,
-                        onCopy = { copyBack(context, entry.text) },
-                        onDelete = { ClipboardStore.delete(entry.id) },
-                        onPin = { ClipboardStore.setPinned(entry.id, !entry.pinned) },
-                    )
-                    HorizontalDivider()
+        item(key = "filter") {
+            Column {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClipFilterMode.entries.forEach { m ->
+                        FilterChip(
+                            selected = mode == m,
+                            onClick = { mode = m },
+                            label = { Text(m.label) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                    }
                 }
+                Text(
+                    "${clipCountText(items.size)} · $pinnedCount angeheftet · Antippen kopiert den Eintrag",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+        }
+        if (items.isEmpty()) {
+            item(key = "empty") {
+                Text(
+                    if (filter.isBlank() && mode == ClipFilterMode.ALL) {
+                        "Noch nichts aufgezeichnet. Kopiere einen Text, während der schwebende Button läuft, oder tippe oben auf „Jetzt übernehmen“, um den aktuellen Inhalt der Zwischenablage zu speichern."
+                    } else {
+                        "Nichts gefunden. Ändere den Suchbegriff oder wähle oben einen anderen Filter."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        } else {
+            items(items, key = { it.id }) { entry ->
+                ClipRow(
+                    entry = entry,
+                    onCopy = { copyBack(context, entry.text) },
+                    onDelete = { confirmDelete = entry.id },
+                    onPin = { ClipboardStore.setPinned(entry.id, !entry.pinned) },
+                )
+                if (confirmDelete == entry.id) {
+                    ClipConfirm(
+                        text = "Diesen Eintrag endgültig löschen?",
+                        confirmLabel = "Löschen",
+                        onConfirm = {
+                            confirmDelete = null
+                            ClipboardStore.delete(entry.id)
+                        },
+                        onCancel = { confirmDelete = null },
+                    )
+                }
+                HorizontalDivider()
             }
         }
     }
 }
 
+/** Rückfrage direkt in der Liste (statt Dialog, siehe [ClipboardHistory]). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipConfirm(text: String, confirmLabel: String, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End)) {
+                TextButton(onClick = onCancel, modifier = Modifier.heightIn(min = 48.dp)) { Text("Abbrechen") }
+                TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) { Text(confirmLabel) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClipRow(entry: ClipEntry, onCopy: () -> Unit, onDelete: () -> Unit, onPin: () -> Unit) {
     val time = remember(entry.created) {
@@ -187,7 +286,7 @@ private fun ClipRow(entry: ClipEntry, onCopy: () -> Unit, onDelete: () -> Unit, 
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCopy)
+            .clickable(onClickLabel = "Kopieren", onClick = onCopy)
             .padding(vertical = 8.dp),
     ) {
         Text(
@@ -201,7 +300,7 @@ private fun ClipRow(entry: ClipEntry, onCopy: () -> Unit, onDelete: () -> Unit, 
             style = MaterialTheme.typography.labelSmall,
         )
         // Alle drei Aktionen sichtbar, je mindestens 48 dp hoch.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = onCopy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Kopieren") }
             TextButton(onClick = onPin, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (entry.pinned) "Lösen" else "Anheften") }
             TextButton(onClick = onDelete, modifier = Modifier.heightIn(min = 48.dp)) { Text("Löschen") }

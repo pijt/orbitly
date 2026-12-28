@@ -10,7 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,9 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +54,8 @@ data class DownloadItem(
     val reason: Int,
     /** Tatsächlicher Zielpfad (aus COLUMN_LOCAL_URI, nur file://), sonst null. */
     val localPath: String? = null,
+    /** Ursprüngliche Adresse (für „Erneut versuchen“). */
+    val url: String? = null,
 )
 
 /** Reine Logik der Download-Liste (testbar, ohne Android-Abhängigkeit). */
@@ -75,10 +80,10 @@ object DownloadsLogic {
 
     /** Aktionen einer Job-Zeile. */
     enum class JobAction(val label: String) {
-        CANCEL("Abbrechen"), RETRY("Wiederholen"), OPEN("Öffnen"), FOLDER("Ordner"), DISMISS("Schließen")
+        CANCEL("Abbrechen"), RETRY("Erneut versuchen"), OPEN("Öffnen"), FOLDER("Ordner"), DISMISS("Aus Liste entfernen")
     }
 
-    /** Welche Knöpfe eine Job-Zeile zeigt: laufend = Abbrechen; fertig = Öffnen/Ordner/Schließen; sonst Wiederholen/Schließen. */
+    /** Welche Knöpfe eine Job-Zeile zeigt: laufend = Abbrechen; fertig = Öffnen/Ordner/Entfernen; sonst Erneut versuchen/Entfernen. */
     fun jobActions(state: JobState, canRetry: Boolean, hasFile: Boolean): List<JobAction> = when {
         !state.finished -> listOf(JobAction.CANCEL)
         state == JobState.DONE ->
@@ -91,6 +96,42 @@ object DownloadsLogic {
         val p = path?.trim()?.trimEnd('/') ?: return null
         val i = p.lastIndexOf('/')
         return if (i <= 0) null else p.substring(0, i)
+    }
+
+    /** Ordner einer Datei so, wie Menschen ihn kennen: „Downloads/Orbitly“ statt „/storage/emulated/0/Download/Orbitly“. */
+    fun friendlyFolder(path: String): String {
+        val dir = parentDir(path) ?: return path
+        if (isAppPrivate(path)) return "eigener Ordner von Orbitly (hier über „Öffnen“ erreichbar)"
+        val root = listOf("/storage/emulated/0", "/sdcard").firstOrNull { dir == it || dir.startsWith("$it/") } ?: return dir
+        val rel = dir.removePrefix(root).trim('/')
+        return when {
+            rel.isEmpty() -> "Interner Speicher"
+            rel == "Download" || rel.startsWith("Download/") -> "Downloads" + rel.removePrefix("Download")
+            else -> "Interner Speicher/$rel"
+        }
+    }
+
+    /** Liegt die Datei im geschützten Ordner einer App? Den kann die Dateien-App nicht öffnen. */
+    fun isAppPrivate(path: String): Boolean = path.contains("/Android/data/") || path.startsWith("/data/")
+
+    /** Grund eines Fehlschlags (DownloadManager.ERROR_* oder HTTP-Code); null = unbekannt. */
+    fun failureText(reason: Int): String? = when (reason) {
+        in 400..599 -> BrowserTexts.httpFailure(reason)
+        1001 -> "Die Datei konnte nicht gespeichert werden."
+        1002, 1005 -> "Der Server hat unerwartet geantwortet."
+        1004, 1008 -> "Die Verbindung wurde unterbrochen."
+        1006 -> "Der Speicher ist voll. Schaffe Platz und versuche es erneut."
+        1007 -> "Der Speicher ist nicht erreichbar."
+        1009 -> "Eine Datei mit diesem Namen gibt es schon."
+        else -> null
+    }
+
+    /** Worauf ein pausierter Download wartet (DownloadManager.PAUSED_*); null = unbekannt. */
+    fun pauseText(reason: Int): String? = when (reason) {
+        1 -> "Neuer Versuch folgt automatisch."
+        2 -> "Wartet auf eine Internetverbindung."
+        3 -> "Wartet auf WLAN."
+        else -> null
     }
 
     /**
@@ -124,12 +165,12 @@ object DownloadsLogic {
         return if (i == 0) "$bytes B" else String.format(java.util.Locale.GERMANY, "%.1f %s", v, units[i])
     }
 
-    fun statusText(status: Int, done: Long, total: Long): String = when (status) {
+    fun statusText(status: Int, done: Long, total: Long, reason: Int = 0): String = when (status) {
         PENDING -> "Wartet"
         RUNNING -> if (total > 0) "Lädt: ${formatSize(done)} von ${formatSize(total)}" else "Lädt: ${formatSize(done)}"
-        PAUSED -> "Pausiert"
+        PAUSED -> listOfNotNull("Pausiert", pauseText(reason)).joinToString(": ")
         SUCCESSFUL -> "Fertig" + if (total > 0) " (${formatSize(total)})" else ""
-        FAILED -> "Fehlgeschlagen"
+        FAILED -> listOfNotNull("Fehlgeschlagen", failureText(reason)).joinToString(": ")
         else -> "Unbekannt"
     }
 
@@ -155,84 +196,127 @@ class DownloadsActivity : ComponentActivity() {
     private fun DownloadsScreen() {
         val ctx = this
         var items by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
+        var unreachable by remember { mutableStateOf(false) }
+        var deleting by remember { mutableStateOf<DownloadItem?>(null) }
         var loaded by remember { mutableStateOf(false) }
         var tick by remember { mutableStateOf(0) }
         // Aktualisiert jede Sekunde, solange die Liste sichtbar ist.
         LaunchedEffect(tick) {
-            items = withContext(Dispatchers.IO) { DownloadsLogic.sorted(query(ctx)) }
+            val found = withContext(Dispatchers.IO) { query(ctx) }
+            unreachable = found == null
+            items = DownloadsLogic.sorted(found.orEmpty())
             loaded = true
             delay(1000)
             tick++
         }
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Text("Downloads", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(16.dp))
-            if (loaded && items.isEmpty() && JobRunner.shared.jobs.value.none { it.kind == JobKind.DOWNLOAD }) {
-                Text("Keine Downloads vorhanden.", modifier = Modifier.padding(16.dp))
+        val jobs by JobRunner.shared.jobs.collectAsState()
+        val dlJobs = jobs.filter { it.kind == JobKind.DOWNLOAD }
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Text(
+                "Downloads",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(16.dp).semantics { heading() },
+            )
+            when {
+                !loaded -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                unreachable -> Text(
+                    "Die Download-Liste von Android ist gerade nicht erreichbar. Sie erscheint, sobald sie wieder verfügbar ist.",
+                    modifier = Modifier.padding(16.dp),
+                )
+                items.isEmpty() && dlJobs.isEmpty() -> Text(
+                    "Noch keine Downloads. Halte im Browser einen Link oder ein Bild gedrückt und tippe auf „Herunterladen“.",
+                    modifier = Modifier.padding(16.dp),
+                )
             }
-            val jobs by JobRunner.shared.jobs.collectAsState()
-            val dlJobs = jobs.filter { it.kind == JobKind.DOWNLOAD }
             LaunchedEffect(jobs) { DownloadRegistry.retainOnly(jobs.map { it.id }.toSet()) }
             LazyColumn(Modifier.fillMaxSize()) {
                 items(dlJobs.reversed(), key = { "job" + it.id }) { j -> JobRow(j) }
                 items(items, key = { it.id }) { item ->
-                    DownloadRow(item, onChanged = { tick++ })
+                    DownloadRow(item, onChanged = { tick++ }, onDelete = { deleting = item })
                 }
             }
         }
+        deleting?.let { item ->
+            AlertDialog(
+                onDismissRequest = { deleting = null },
+                title = { Text("Datei löschen?") },
+                text = { Text("„${item.title}“ wird endgültig vom Gerät gelöscht, nicht nur aus dieser Liste.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deleting = null
+                        remove(ctx, item.id)
+                        tick++
+                    }) { Text("Löschen") }
+                },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Abbrechen") } },
+            )
+        }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun DownloadRow(item: DownloadItem, onChanged: () -> Unit) {
+    private fun DownloadRow(item: DownloadItem, onChanged: () -> Unit, onDelete: () -> Unit) {
         val ctx = this
         val active = DownloadsLogic.isActive(item.status)
         val done = item.status == DownloadsLogic.SUCCESSFUL
-        val statusLine = DownloadsLogic.statusText(item.status, item.doneBytes, item.totalBytes)
+        val statusLine = DownloadsLogic.statusText(item.status, item.doneBytes, item.totalBytes, item.reason)
         Column(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "${item.title}, $statusLine" }
                 .clickable(enabled = done) { open(item) }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             Text(statusLine, style = MaterialTheme.typography.bodySmall)
-            item.localPath?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+            if (done) item.localPath?.let {
+                Text("Gespeichert in: ${DownloadsLogic.friendlyFolder(it)}", style = MaterialTheme.typography.bodySmall)
+            }
             if (active) {
                 val f = DownloadsLogic.fraction(item.doneBytes, item.totalBytes)
                 if (f != null) LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
             }
-            Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 if (done) TextButton(onClick = { open(item) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Öffnen") }
-                if (done && item.localPath != null) {
+                if (done && item.localPath != null && !DownloadsLogic.isAppPrivate(item.localPath)) {
                     TextButton(onClick = { openFolder(DownloadsLogic.parentDir(item.localPath)) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner") }
                 }
+                if (item.status == DownloadsLogic.FAILED && Downloader.validHttpUrl(item.url) != null) {
+                    TextButton(
+                        onClick = { Downloader.retryDownload(ctx, item); onChanged() },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(DownloadsLogic.JobAction.RETRY.label) }
+                }
+                // Bei fertigen Downloads löscht der Dienst auch die Datei: vorher nachfragen.
                 TextButton(
-                    onClick = { remove(ctx, item.id); onChanged() },
+                    onClick = { if (done) onDelete() else { remove(ctx, item.id); onChanged() } },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text(if (active) "Abbrechen" else "Löschen") }
+                ) { Text(if (active) "Abbrechen" else if (done) "Löschen" else DownloadsLogic.JobAction.DISMISS.label) }
             }
         }
+        HorizontalDivider()
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun JobRow(j: JobInfo) {
         val ctx = this
         val path = JobRunner.shared.result(j.id)?.payload as? String
         val actions = DownloadsLogic.jobActions(j.state, DownloadRegistry.get(j.id) != null, path != null)
+            .filter { it != DownloadsLogic.JobAction.FOLDER || (path != null && !DownloadsLogic.isAppPrivate(path)) }
         Column(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(JobText.title(j), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-            Text(JobText.body(j), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-            path?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+            Text(JobText.body(j), style = MaterialTheme.typography.bodySmall)
+            path?.let { Text("Gespeichert in: ${DownloadsLogic.friendlyFolder(it)}", style = MaterialTheme.typography.bodySmall) }
             if (!j.state.finished) {
                 val pct = JobText.percent(j)
                 if (pct == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
                 else LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
             }
-            Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 actions.forEach { a ->
                     TextButton(
                         onClick = {
@@ -252,6 +336,7 @@ class DownloadsActivity : ComponentActivity() {
                 }
             }
         }
+        HorizontalDivider()
     }
 
     private fun openFile(path: String) {
@@ -281,7 +366,7 @@ class DownloadsActivity : ComponentActivity() {
                 // Rückfall: Pfad anzeigen
             }
         }
-        Toast.makeText(this, dir ?: "Ordner unbekannt", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, if (dir == null) "Der Ordner ist nicht bekannt." else "Der Ordner lässt sich nicht direkt öffnen: $dir", Toast.LENGTH_LONG).show()
     }
 
     private fun open(item: DownloadItem) {
@@ -299,11 +384,13 @@ class DownloadsActivity : ComponentActivity() {
         runCatching { (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(id) }
     }
 
-    private fun query(context: Context): List<DownloadItem> {
+    /** null = der Download-Dienst ist nicht erreichbar. */
+    private fun query(context: Context): List<DownloadItem>? {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val out = ArrayList<DownloadItem>()
         try {
-            dm.query(DownloadManager.Query())?.use { c ->
+            val cursor = dm.query(DownloadManager.Query()) ?: return null
+            cursor.use { c ->
                 val iId = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
                 val iTitle = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
                 val iStatus = c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
@@ -311,6 +398,7 @@ class DownloadsActivity : ComponentActivity() {
                 val iDone = c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
                 val iMime = c.getColumnIndexOrThrow(DownloadManager.COLUMN_MEDIA_TYPE)
                 val iReason = c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
+                val iUri = c.getColumnIndex(DownloadManager.COLUMN_URI)
                 val iLocal = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                 while (c.moveToNext()) {
                     out.add(
@@ -323,12 +411,13 @@ class DownloadsActivity : ComponentActivity() {
                             mime = c.getString(iMime),
                             reason = c.getInt(iReason),
                             localPath = if (iLocal >= 0) DownloadsLogic.displayPath(c.getString(iLocal)) else null,
+                            url = if (iUri >= 0) c.getString(iUri) else null,
                         ),
                     )
                 }
             }
         } catch (e: Exception) {
-            // Liste bleibt leer, wenn der Download-Dienst nicht erreichbar ist.
+            return null
         }
         return out
     }

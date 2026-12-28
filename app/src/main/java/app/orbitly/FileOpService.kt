@@ -73,7 +73,7 @@ object FileOpTracker {
             } catch (e: CancellationException) {
                 result = null
             } catch (e: Exception) {
-                result = OpResult(0, 0, listOf(e.message ?: "Fehler"), emptyList())
+                result = OpResult(0, 0, listOf(JobErrorText.describe(e)), emptyList())
             }
             withContext(NonCancellable) {
                 finish(result)
@@ -153,7 +153,7 @@ class FileOpService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val p = FileOpTracker.progress
-        val text = if (p == null) "" else listOf(p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+        val text = if (p == null) "Wird vorbereitet …" else listOf(p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ")
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(FileOpTracker.title.ifEmpty { "Dateioperation" })

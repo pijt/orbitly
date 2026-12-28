@@ -1,5 +1,8 @@
 package app.orbitly
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalDensity
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -104,6 +107,44 @@ fun <T> MediaRow(title: String, items: List<T>, key: (T) -> Any, modifier: Modif
         )
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items, key = key) { itemContent(it) }
+        }
+    }
+}
+
+/** Große Schrift: Knöpfe gehören dann unter den Text statt daneben. */
+@Composable
+internal fun mediaLargeFont(): Boolean = LocalDensity.current.fontScale >= 1.3f
+
+/** Ordnerzeile der Bibliothek und der Ordneransicht; „Ordner abspielen“ rückt bei großer Schrift unter den Namen. */
+@Composable
+internal fun MediaFolderRow(name: String, detail: String?, newLabel: String?, onOpen: () -> Unit, onPlay: (() -> Unit)?) {
+    val label: @Composable (Modifier) -> Unit = { m ->
+        Column(
+            m.clickable(onClickLabel = "Öffnen", onClick = onOpen).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(name, style = MaterialTheme.typography.bodyLarge)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall)
+            if (newLabel != null) Text(newLabel, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    val play: @Composable () -> Unit = {
+        if (onPlay != null) {
+            TextButton(
+                onClick = onPlay,
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Ordner abspielen: $name" },
+            ) { Text("Ordner abspielen") }
+        }
+    }
+    if (mediaLargeFont()) {
+        Column(Modifier.fillMaxWidth()) {
+            label(Modifier.fillMaxWidth())
+            play()
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            label(Modifier.weight(1f))
+            play()
         }
     }
 }

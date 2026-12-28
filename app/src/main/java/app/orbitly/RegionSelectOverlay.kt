@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
-import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 
@@ -32,14 +31,13 @@ class RegionSelectOverlay(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        ).also {
+            ScreenPickWindow.alignToScreen(it)
+            // Ab Android 12 verwirft das System Berührungen an die App darunter, wenn ein durchlässiges
+            // Fenster deckender als 0,8 ist. Der Rahmen bleibt neben der Leiste stehen, die App soll bedienbar sein.
+            it.alpha = 0.8f
         }
         return try {
             wm.addView(v, params)
@@ -51,11 +49,12 @@ class RegionSelectOverlay(
         }
     }
 
-    /** Setzt das Rechteck (Bildschirmpixel); [dimmed] dunkelt den Außenbereich ab. */
-    fun setBox(box: RegionSelectLogic.Box?, dimmed: Boolean = true) {
+    /** Setzt das Rechteck (Bildschirmpixel); [dimmed] dunkelt den Außenbereich ab, [labelBelow]: Größe unter dem Rahmen. */
+    fun setBox(box: RegionSelectLogic.Box?, dimmed: Boolean = true, labelBelow: Boolean = false) {
         view?.let {
             it.box = box
             it.dimmed = dimmed
+            it.labelBelow = labelBelow
             it.invalidate()
         }
     }
@@ -75,6 +74,8 @@ private class RegionSelectView(context: Context) : View(context) {
 
     var box: RegionSelectLogic.Box? = null
     var dimmed: Boolean = true
+    var labelBelow: Boolean = false
+    private val loc = IntArray(2)
 
     private val density = context.resources.displayMetrics.density
     private val dim = Paint().apply { color = Color.argb(140, 0, 0, 0) }
@@ -113,7 +114,10 @@ private class RegionSelectView(context: Context) : View(context) {
         val b = box ?: return
         val w = width.toFloat()
         val h = height.toFloat()
+        // Das Rechteck kommt in Bildschirmpixeln; liegt das Fenster nicht im Ursprung, hier ausgleichen.
+        getLocationOnScreen(loc)
         val r = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+        r.offset(-loc[0].toFloat(), -loc[1].toFloat())
         if (dimmed) {
             canvas.drawRect(0f, 0f, w, r.top, dim)
             canvas.drawRect(0f, r.bottom, w, h, dim)
@@ -136,15 +140,20 @@ private class RegionSelectView(context: Context) : View(context) {
             canvas.drawCircle(px, py, hr, handleLine)
         }
 
-        // Größenanzeige oberhalb, sonst innerhalb des Rechtecks
+        // Größenanzeige oberhalb bzw. unterhalb, sonst innerhalb des Rechtecks
         val text = RegionSelectLogic.sizeText(b)
         val pad = 6f * density
         val tw = labelText.measureText(text)
         val th = labelText.textSize
         val bg = Rect()
         val lx = r.left.coerceIn(0f, (w - tw - 2 * pad).coerceAtLeast(0f))
-        var ly = r.top - th - 2 * pad - 4f * density
-        if (ly < 0f) ly = r.top + 4f * density
+        val gap = 8f * density
+        val lh = th + 2 * pad
+        val ly = if (labelBelow) {
+            if (r.bottom + gap + lh <= h) r.bottom + gap else r.bottom - gap - lh
+        } else {
+            if (r.top - gap - lh >= 0f) r.top - gap - lh else r.top + gap
+        }
         bg.set(lx.toInt(), ly.toInt(), (lx + tw + 2 * pad).toInt(), (ly + th + 2 * pad).toInt())
         canvas.drawRoundRect(RectF(bg), 6f * density, 6f * density, labelBg)
         canvas.drawText(text, lx + pad, ly + pad + th * 0.85f, labelText)

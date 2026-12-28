@@ -122,7 +122,20 @@ object GalleryLogic {
     fun deleteMessage(items: List<GalleryItem>): String {
         val names = items.take(3).joinToString(", ") { it.name }
         val more = if (items.size > 3) " und ${items.size - 3} weitere" else ""
-        return "$names$more werden vom Gerät gelöscht. Das lässt sich nicht rückgängig machen."
+        val verb = if (items.size == 1) "wird" else "werden"
+        return "$names$more $verb vom Gerät gelöscht. Das lässt sich nicht rückgängig machen."
+    }
+
+    /** Rückmeldung nach dem Löschen; [cancelled] = die Rückfrage des Systems wurde abgelehnt. */
+    fun deleteResult(deleted: Int, failed: Int, cancelled: Boolean = false): String {
+        fun files(n: Int) = if (n == 1) "1 Datei" else "$n Dateien"
+        val done = if (deleted > 0) "${files(deleted)} gelöscht." else ""
+        val rest = when {
+            failed <= 0 -> ""
+            cancelled -> "Löschen abgebrochen, ${files(failed)} bleib${if (failed == 1) "t" else "en"} erhalten."
+            else -> "${files(failed)} ${if (failed == 1) "konnte" else "konnten"} nicht gelöscht werden. Versuche es im Dateimanager."
+        }
+        return listOf(done, rest).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
     // --- Texte (auch für TalkBack) ---
@@ -183,6 +196,14 @@ object GalleryLogic {
         inAlbum -> "Dieses Album ist leer."
         view == GalleryView.RECENT -> "Noch keine Bilder oder Videos."
         else -> "Keine Bilder oder Videos gefunden."
+    }
+
+    /** Nächster Schritt unter dem Leer-Text; leer, wenn der Leer-Text ihn schon nennt. */
+    fun emptyHint(inAlbum: Boolean, filterActive: Boolean, partialAccess: Boolean): String = when {
+        filterActive -> ""
+        inAlbum -> "Mit „Zurück“ geht es zu den anderen Alben."
+        partialAccess -> "Über „Mehr freigeben“ lassen sich weitere Fotos und Videos auswählen."
+        else -> "Neue Fotos und Videos auf diesem Gerät erscheinen hier von selbst."
     }
 
     /** Gibt es einen aktiven Ordner-Filter (Einbeziehen/Ausschließen)? Versteckte-zeigen allein zählt nicht. */

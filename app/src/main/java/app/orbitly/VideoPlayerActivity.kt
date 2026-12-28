@@ -25,6 +25,7 @@ import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -52,12 +53,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -126,7 +135,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_PIP_TOGGLE && ::engine.isInitialized) {
-                engine.togglePlay()
+                PlayerPlayPause.toggle(engine.player)
                 updatePipParams()
             }
         }
@@ -200,7 +209,8 @@ class VideoPlayerActivity : ComponentActivity() {
         try {
             initPlayer()
         } catch (e: Exception) {
-            failStart("Der Player konnte nicht gestartet werden: " + (e.message ?: e.javaClass.simpleName))
+            android.util.Log.w("VideoPlayer", "Start fehlgeschlagen", e)
+            failStart("Der Player konnte nicht gestartet werden. Bitte öffne die Datei noch einmal.")
         }
     }
 
@@ -224,7 +234,7 @@ class VideoPlayerActivity : ComponentActivity() {
         keepPlayingInBackground = cfg.backgroundAudio
         val (uris, index) = readUris(intent)
         if (uris.isEmpty()) {
-            failStart("Es wurde keine Datei zum Abspielen übergeben.")
+            failStart("Es ist keine Datei zum Abspielen da. Bitte wähle ein Video aus.")
             return
         }
         recordRecent(uris, index, intent)
@@ -306,7 +316,8 @@ class VideoPlayerActivity : ComponentActivity() {
         try {
             engine.load(uris, index, startMs)
         } catch (e: Exception) {
-            Toast.makeText(this, "Die Liste konnte nicht geladen werden: " + (e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+            android.util.Log.w("VideoPlayer", "Liste nicht geladen", e)
+            Toast.makeText(this, "Die Dateien konnten nicht geladen werden. Bitte öffne sie noch einmal.", Toast.LENGTH_LONG).show()
             return
         }
         lastKey = keyOf(engine.player.currentMediaItem)
@@ -319,9 +330,10 @@ class VideoPlayerActivity : ComponentActivity() {
         errorDialog?.dismiss()
         val p = engine.player
         val opt = PlayerErrorLogic.options(error.errorCode, p.hasNextMediaItem(), engine.preferSoftware)
+        val name = p.currentMediaItem?.localConfiguration?.uri?.let { PlayerNames.load(this, it) }
         val b = android.app.AlertDialog.Builder(this)
-            .setTitle("Wiedergabefehler")
-            .setMessage(PlayerErrorLogic.message(error.errorCode))
+            .setTitle("Wiedergabe nicht möglich")
+            .setMessage(PlayerErrorAdvice.dialogText(name, error.errorCode, opt.software))
             .setPositiveButton("Wiederholen") { _, _ -> p.prepare(); p.play() }
             .setOnCancelListener { }
         if (opt.next) b.setNeutralButton("Weiter zur nächsten Datei") { _, _ ->
@@ -341,7 +353,7 @@ class VideoPlayerActivity : ComponentActivity() {
         val p = engine.player
         val step = PlayerSettings.seekStepMs(this)
         when (a) {
-            PlayerKeyLogic.Action.TOGGLE -> engine.togglePlay()
+            PlayerKeyLogic.Action.TOGGLE -> PlayerPlayPause.toggle(p)
             PlayerKeyLogic.Action.PLAY -> p.play()
             PlayerKeyLogic.Action.PAUSE -> p.pause()
             PlayerKeyLogic.Action.SEEK_BACK -> engine.seekBy(-step)
@@ -510,11 +522,16 @@ class VideoPlayerActivity : ComponentActivity() {
     fun enterPictureInPicture(force: Boolean) {
         val p = engine.player
         val size = p.videoSize
-        if (size.width <= 0 || size.height <= 0) return
+        if (size.width <= 0 || size.height <= 0) {
+            if (force) Toast.makeText(this, "Bild-in-Bild geht erst, wenn ein Video zu sehen ist.", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!force && !p.isPlaying) return
         if (uiLocked) return
-        val (n, d) = PipRatio.clamp(size.width, size.height)
-        runCatching { enterPictureInPictureMode(pipParams()) }
+        val entered = runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)
+        if (force && !entered) {
+            Toast.makeText(this, "Bild-in-Bild ist auf diesem Gerät nicht verfügbar oder für Orbitly ausgeschaltet.", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** PiP-Parameter: Seitenverhältnis, Play/Pause-Aktion, ab API 31 automatisches Betreten bei Wiedergabe. */
@@ -555,7 +572,7 @@ class VideoPlayerActivity : ComponentActivity() {
         if (FloatingPlayer.show(this, list, p.currentMediaItemIndex, p.currentPosition)) {
             finish()
         } else {
-            Toast.makeText(this, "Für das Pop-up wird „Über anderen Apps anzeigen“ benötigt", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Für das Pop-up fehlt eine Erlaubnis: Schalte in den Android-Einstellungen „Über anderen Apps anzeigen“ für Orbitly ein.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -627,9 +644,10 @@ class VideoPlayerActivity : ComponentActivity() {
             try {
                 context.startActivity(i)
             } catch (e: Exception) {
+                android.util.Log.w("VideoPlayer", "Player nicht geöffnet", e)
                 Toast.makeText(
                     context.applicationContext,
-                    "Der Player konnte nicht geöffnet werden: " + (e.message ?: e.javaClass.simpleName),
+                    "Der Player konnte nicht geöffnet werden. Bitte versuche es noch einmal.",
                     Toast.LENGTH_LONG,
                 ).show()
             }
@@ -664,13 +682,24 @@ private fun PlayerScreen(
     var dur by remember { mutableLongStateOf(0L) }
     var videoW by remember { mutableStateOf(0) }
     var videoH by remember { mutableStateOf(0) }
-    var title by remember { mutableStateOf("") }
+    var mediaUri by remember { mutableStateOf(player.currentMediaItem?.localConfiguration?.uri) }
+    val title = rememberPlayerName(mediaUri)
+    var playState by remember { mutableIntStateOf(player.playbackState) }
+    // Steuerleiste: offenes Menü, Finger auf der Leiste, letzte Berührung (startet die Ausblendzeit neu).
+    var barBusy by remember { mutableStateOf(false) }
+    var barTouched by remember { mutableStateOf(false) }
+    var barTick by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    // Hinweis, wenn das Gerät das Bild der Datei nicht darstellen kann (der Player meldet dann keinen Fehler).
+    var pictureNotice by remember { mutableStateOf<String?>(null) }
+    var soundNoticeFor by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
     var hud by remember { mutableStateOf<PlayerHudState?>(null) }
     var hudTick by remember { mutableStateOf(0) }
     var locked by remember { mutableStateOf(false) }
     var inPip by remember { mutableStateOf(false) }
     var subMenu by remember { mutableStateOf(false) }
+    var subMenuAudio by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
     var subSize by remember { mutableFloatStateOf(store.subtitleSize) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -705,20 +734,43 @@ private fun PlayerScreen(
         }
     }
     // Sperre: Zurück-Taste wird geschluckt, nur Entsperren beendet die Sperre.
-    BackHandler(enabled = locked) { Toast.makeText(context, "Gesperrt – zum Entsperren das Schloss antippen", Toast.LENGTH_SHORT).show() }
+    BackHandler(enabled = locked) {
+        controls = true; barTick++
+        Toast.makeText(context, "Gesperrt – unten rechts auf „Entsperren“ tippen", Toast.LENGTH_SHORT).show()
+    }
 
     DisposableEffect(player) {
+        fun checkTracks(t: Tracks) {
+            val hasVideo = t.containsType(C.TRACK_TYPE_VIDEO)
+            val videoOk = t.isTypeSupported(C.TRACK_TYPE_VIDEO, /* allowExceedsCapabilities= */ true)
+            val text = PlayerTrackNotice.text(
+                hasVideo = hasVideo, videoOk = videoOk,
+                hasAudio = t.containsType(C.TRACK_TYPE_AUDIO),
+                audioOk = t.isTypeSupported(C.TRACK_TYPE_AUDIO, /* allowExceedsCapabilities= */ true),
+            )
+            pictureNotice = if (hasVideo && !videoOk) text else null
+            val key = player.currentMediaItem?.localConfiguration?.uri?.toString()
+            if (text != null && pictureNotice == null && soundNoticeFor != key) {
+                soundNoticeFor = key
+                Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+            }
+        }
         val l = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) { checkTracks(tracks) }
+            override fun onPlaybackStateChanged(playbackState: Int) { playState = playbackState }
+            override fun onPlayerError(error: PlaybackException) { controls = true }
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = player.playWhenReady }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playing = playWhenReady }
             override fun onVideoSizeChanged(v: androidx.media3.common.VideoSize) { videoW = v.width; videoH = v.height }
             override fun onMediaItemTransition(m: androidx.media3.common.MediaItem?, reason: Int) {
-                title = m?.localConfiguration?.uri?.lastPathSegment.orEmpty()
+                mediaUri = m?.localConfiguration?.uri
                 features.loop = AbLoop()
             }
         }
         player.addListener(l)
-        title = player.currentMediaItem?.localConfiguration?.uri?.lastPathSegment.orEmpty()
+        mediaUri = player.currentMediaItem?.localConfiguration?.uri
+        playState = player.playbackState
+        checkTracks(player.currentTracks)
         onDispose { player.removeListener(l) }
     }
 
@@ -733,8 +785,28 @@ private fun PlayerScreen(
     LaunchedEffect(hudTick) {
         if (hud != null) { delay(1000); hud = null }
     }
-    LaunchedEffect(controls, playing) {
-        if (controls && playing) { delay(4000); controls = false }
+    // Ausblenden nur bei laufender Wiedergabe; nie mit offenem Menü oder unter TalkBack. Die in Android
+    // eingestellte „Zeit zum Reagieren“ gilt auch hier.
+    LaunchedEffect(controls, playing, playState, barBusy, barTouched, barTick) {
+        if (!controls) return@LaunchedEffect
+        val am = activity.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val wait = PlayerAutoHide.delayMs(
+            active = playing && (playState == Player.STATE_READY || playState == Player.STATE_BUFFERING),
+            busy = barBusy || barTouched,
+            touchExploration = am.isTouchExplorationEnabled,
+            recommendedMs = am.getRecommendedTimeoutMillis(
+                PlayerAutoHide.DEFAULT_MS,
+                AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_ICONS or
+                    AccessibilityManager.FLAG_CONTENT_TEXT,
+            ),
+        ) ?: return@LaunchedEffect
+        delay(wait)
+        if (!am.isTouchExplorationEnabled) controls = false
+    }
+    // Ladeanzeige erst nach einer halben Sekunde, damit sie bei kurzen Sprüngen nicht flackert.
+    LaunchedEffect(playState, playing) {
+        loading = false
+        if (playState == Player.STATE_BUFFERING && playing) { delay(500); loading = true }
     }
 
     fun showHud(s: PlayerHudState) { hud = s; hudTick++ }
@@ -787,6 +859,13 @@ private fun PlayerScreen(
         Box(
             Modifier
                 .fillMaxSize()
+                .semantics {
+                    contentDescription = "Video"
+                    onClick(label = if (controls) "Bedienelemente ausblenden" else "Bedienelemente einblenden") {
+                        controls = !controls
+                        true
+                    }
+                }
                 .pointerInput(size, settingsTick, locked) {
                     detectTapGestures(
                         onPress = {
@@ -811,11 +890,11 @@ private fun PlayerScreen(
                                             zoom = 1f; pan = Offset.Zero
                                         }
                                     }
-                                    DoubleTapAction.PLAY_PAUSE -> engine.togglePlay()
+                                    DoubleTapAction.PLAY_PAUSE -> showHud(PlayerHudState(HudKind.INFO, if (PlayerPlayPause.toggle(player)) "Wiedergabe" else "Pause"))
                                     DoubleTapAction.SEEK_ZONES -> {
                                         val zone = PlayerGestureMath.tapZone(o.x, size.width.toFloat())
                                         if (zone == PlayerGestureMath.TapZone.TOGGLE) {
-                                            engine.togglePlay()
+                                            showHud(PlayerHudState(HudKind.INFO, if (PlayerPlayPause.toggle(player)) "Wiedergabe" else "Pause"))
                                         } else {
                                             val upper = if (dur > 0) dur else Long.MAX_VALUE
                                             val cur = player.currentPosition
@@ -932,15 +1011,49 @@ private fun PlayerScreen(
                 }
         )
 
-        if (!inPip) PlayerHudOverlay(hud, Modifier.align(Alignment.Center))
-        if (!inPip && fastRestore != null) FastSpeedBar(fastNow, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp))
+        if (!inPip) pictureNotice?.let {
+            Text(
+                it,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(24.dp)
+                    .widthIn(max = 420.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+        if (!inPip && loading && hud == null) Box(
+            Modifier.align(Alignment.Center).background(Color(0x99000000), CircleShape).padding(12.dp)
+        ) {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier.size(40.dp).semantics { contentDescription = "Video wird geladen" },
+            )
+        }
 
         if (controls && !inPip) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Color(0x99000000))
+                    // Dunkel genug, damit weiße Schrift auch über hellem Video gut lesbar ist.
+                    .background(Color(0xCC000000))
+                    // Fängt Tipper neben die Knöpfe ab (sonst schaltet das Video darunter) und meldet Berührungen.
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            barTouched = true
+                            try {
+                                do { val e = awaitPointerEvent(PointerEventPass.Initial) } while (e.changes.any { it.pressed })
+                            } finally {
+                                barTouched = false
+                                barTick++
+                            }
+                        }
+                    }
                     .navigationBarsPadding()
             ) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) {
@@ -958,13 +1071,14 @@ private fun PlayerScreen(
                                 zoom = 1f; pan = Offset.Zero
                                 showHud(PlayerHudState(HudKind.INFO, aspect.label))
                             },
-                            onAudioClick = { subMenu = true },
-                            onSubtitleClick = { subMenu = true },
+                            onAudioClick = { subMenuAudio = true; subMenu = true },
+                            onSubtitleClick = { subMenuAudio = false; subMenu = true },
                             onHud = { showHud(it) },
                             features = features,
                             onInfoClick = { infoOpen = true },
                             onSettingsChanged = { (activity as? VideoPlayerActivity)?.reloadSettings(); settingsTick++ },
                             handSide = handSide,
+                            onBusyChange = { barBusy = it },
                             onSleepChange = { m ->
                                 if (m != null) showHud(PlayerHudState(HudKind.INFO, "Schlaf-Timer " + PlayerHudLogic.sleepLabel(m)))
                             },
@@ -983,24 +1097,34 @@ private fun PlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val big = Modifier.heightIn(min = PlayerHomeLogic.buttonMinDp(handSide).dp)
+                                val white = playerBarButtonColors()
                                 val stepS = (seekStepMs / 1000L).toInt()
                                 TextButton(
                                     onClick = { engine.seekBy(-seekStepMs) },
+                                    colors = white,
                                     modifier = big.semantics { contentDescription = PlayerHudLogic.jumpDescription(seconds = stepS, forward = false) },
                                 ) { Text("-" + seekStepMs / 1000 + " s zurück") }
                                 TextButton(
                                     onClick = { engine.seekBy(seekStepMs) },
+                                    colors = white,
                                     modifier = big.semantics { contentDescription = PlayerHudLogic.jumpDescription(seconds = stepS, forward = true) },
                                 ) { Text("+" + seekStepMs / 1000 + " s vor") }
-                                TextButton(onClick = onRotate, modifier = big) { Text("Drehen") }
-                                TextButton(onClick = onPopup, modifier = big) { Text("Pop-up") }
-                                TextButton(onClick = onPip, modifier = big) { Text("Bild-in-Bild") }
+                                TextButton(onClick = onRotate, colors = white, modifier = big) { Text("Drehen") }
+                                TextButton(onClick = onPopup, colors = white, modifier = big) { Text("Pop-up") }
+                                TextButton(onClick = onPip, colors = white, modifier = big) { Text("Bild-in-Bild") }
                             }
                         }
                     }
                 }
             }
         }
+
+        // Über der Steuerleiste zeichnen: im Querformat reicht sie bis in die Bildmitte und würde die Anzeige verdecken.
+        if (!inPip) PlayerHudOverlay(hud, Modifier.align(Alignment.Center))
+        if (!inPip && fastRestore != null) FastSpeedBar(
+            fastNow,
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 12.dp),
+        )
 
         if (infoOpen) {
             val vf = player.videoFormat
@@ -1015,7 +1139,7 @@ private fun PlayerScreen(
                 confirmButton = { TextButton(onClick = { infoOpen = false }) { Text("Schließen") } },
                 title = { Text("Informationen") },
                 text = {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (lines.isEmpty()) Text("Keine Informationen verfügbar.")
                         lines.forEach { (k, v) -> Text("$k: $v") }
                     }
@@ -1029,6 +1153,7 @@ private fun PlayerScreen(
                 player = player,
                 playerView = playerViewRef,
                 onDismiss = { subMenu = false },
+                audioFirst = subMenuAudio,
                 initialSize = subSize,
                 onSizeChange = { store.subtitleSize = it; subSize = it },
                 onOffsetChange = { showHud(PlayerHudState(HudKind.INFO, "Versatz " + SubtitleSupport.formatOffset(it))) },

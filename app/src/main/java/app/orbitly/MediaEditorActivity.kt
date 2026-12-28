@@ -9,8 +9,10 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.format.Formatter
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,7 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +69,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
@@ -111,6 +118,18 @@ class MediaEditorActivity : ComponentActivity() {
     private fun initialUri(): Uri? = intent.data ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
 }
 
+/** Alles Einstellbare des Editors, für den Vergleich „geändert seit dem Laden/Speichern“. */
+internal data class MediaEditorSettings(
+    val audioOnly: Boolean,
+    val targetHeight: Int,
+    val hevc: Boolean,
+    val rotation: Int,
+    val mute: Boolean,
+    val videoKbps: Int,
+    val startMs: Long,
+    val endMs: Long,
+)
+
 /** Reine Rechenhilfen des Editors (testbar). */
 internal object EditorLogic {
     const val EXPORT_PREFIX = "export_"
@@ -147,6 +166,21 @@ internal object EditorLogic {
         val end = posMs.toFloat().coerceIn((start + MIN_SPAN_MS).coerceAtMost(durationMs.toFloat()), durationMs.toFloat())
         return start..end
     }
+
+    /** Zu kurzer Ausschnitt ([MIN_SPAN_MS], bei kürzeren Dateien deren Länge) lässt sich nicht umwandeln. */
+    fun spanAllowed(startMs: Float, endMs: Float, durationMs: Long): Boolean =
+        endMs - startMs >= minOf(MIN_SPAN_MS, durationMs.coerceAtLeast(1L)).toFloat()
+
+    /** Nachfragen vor dem Schließen: geändert gegenüber dem Laden und nicht so gestartet oder gespeichert. */
+    fun hasUnsaved(current: MediaEditorSettings, initial: MediaEditorSettings, exported: MediaEditorSettings?): Boolean =
+        current != initial && current != exported
+
+    const val SAVE_FAILED = "Die fertige Datei konnte nicht gespeichert werden."
+
+    /** Verständlicher Text zu einem Fehler der Umwandlung; technische Meldungen der Bibliothek werden nicht gezeigt. */
+    fun errorText(raw: String): String =
+        if (raw.startsWith(SAVE_FAILED)) "$SAVE_FAILED Prüfe, ob genug Speicher frei ist."
+        else "Die Datei konnte nicht umgewandelt werden. Das Original ist unverändert. Versuche andere Einstellungen oder eine andere Datei."
 
     /** Geschätzte Größe in Bytes; Audio entfällt bei „Ton aus“ nicht automatisch – dann aKbps = 0 übergeben. */
     fun estimateBytes(videoKbps: Int, audioKbps: Int, seconds: Float): Long =
@@ -274,7 +308,7 @@ internal fun saveToMediaStore(context: Context, file: File, displayName: String,
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -282,7 +316,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
 
     var uri by rememberSaveable { mutableStateOf(initial) }
     var info by remember { mutableStateOf<MediaInfo?>(null) }
-    var probing by remember { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(initial != null) }
 
     // Weitere Dateien für die Warteschlange (ab 2 gewählten Dateien); uri ist dann die erste, nach ihr richten sich die Einstellungen.
     var batch by rememberSaveable { mutableStateOf(ArrayList<String>()) }
@@ -290,13 +324,25 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
     var qState by remember { mutableStateOf<MediaQueueState?>(null) }
     var qFraction by remember { mutableFloatStateOf(0f) }
 
+    // 0 bereit, 1 läuft, 2 fertig, 3 Fehler
+    var phase by rememberSaveable { mutableIntStateOf(0) }
+    var cancelled by rememberSaveable { mutableStateOf(false) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
         if (picked.isNotEmpty()) {
             // Die Umwandlung läuft im Hintergrund weiter und braucht den Zugriff auch nach dem Schließen dieser Seite.
             picked.forEach { runCatching { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
             batch = if (picked.size > 1) ArrayList(picked.map { it.toString() }) else ArrayList()
             batchNote = ""
-            uri = picked.first()
+            val next = picked.first()
+            if (next != uri) {
+                // Ergebnis und Angaben der vorigen Datei gehören nicht zur neuen.
+                probing = true
+                info = null
+                uri = next
+            }
+            phase = 0
+            cancelled = false
         }
     }
 
@@ -329,8 +375,22 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
     val aKbps = 128
     var range by remember(i) { mutableStateOf(0f..((i?.durationMs ?: 1L).coerceAtLeast(1L)).toFloat()) }
 
-    // 0 bereit, 1 läuft, 2 fertig, 3 Fehler
-    var phase by rememberSaveable { mutableIntStateOf(0) }
+    val settings = MediaEditorSettings(
+        audioOnly = audioOnly,
+        targetHeight = targetHeight,
+        hevc = hevc,
+        rotation = rotation,
+        mute = mute,
+        videoKbps = vKbps,
+        startMs = range.start.toLong(),
+        endMs = range.endInclusive.toLong(),
+    )
+    val initialSettings = remember(i) { settings }
+    var exportedSettings by remember(i) { mutableStateOf<MediaEditorSettings?>(null) }
+    val unsaved = i != null && EditorLogic.hasUnsaved(current = settings, initial = initialSettings, exported = exportedSettings)
+    var askLeave by rememberSaveable { mutableStateOf(false) }
+
+    var waiting by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var resultUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var resultSize by rememberSaveable { mutableLongStateOf(0L) }
@@ -352,6 +412,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
             when (j.state) {
                 JobState.QUEUED, JobState.RUNNING -> {
                     phase = 1
+                    waiting = j.state == JobState.QUEUED
                     progress = j.progress?.fraction ?: 0f
                 }
                 JobState.DONE -> {
@@ -362,18 +423,24 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                         resultMime = r.mime
                         phase = 2
                     } else {
-                        errorText = j.message.ifEmpty { "Unbekannter Fehler" }
+                        errorText = EditorLogic.errorText(j.message)
+                        exportedSettings = null
                         phase = 3
                     }
                     jobId = 0L
                 }
                 JobState.FAILED -> {
-                    errorText = j.message.ifEmpty { "Unbekannter Fehler" }
+                    // Technische Ursache nur ins Protokoll, in der Oberfläche steht der verständliche Text.
+                    Log.w("MediaEditor", "Umwandlung fehlgeschlagen: ${j.message}")
+                    errorText = EditorLogic.errorText(j.message)
+                    exportedSettings = null
                     phase = 3
                     jobId = 0L
                 }
                 JobState.CANCELLED -> {
                     phase = 0
+                    cancelled = true
+                    exportedSettings = null
                     jobId = 0L
                 }
             }
@@ -398,12 +465,16 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
             videoKbps = vKbps,
         )
         progress = 0f
+        cancelled = false
+        waiting = false
+        exportedSettings = settings
         phase = 1
         jobId = MediaJobs.submit(context, spec)
     }
 
     fun startBatch() {
-        val inf = info ?: return
+        if (info == null) return
+        val started = settings
         scope.launch {
             val specs = ArrayList<MediaExportSpec>()
             var skipped = 0
@@ -431,9 +502,29 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                     }
                 }
             }
-            batchNote = if (skipped > 0) "$skipped Datei(en) nicht lesbar, übersprungen." else ""
-            if (specs.isNotEmpty()) MediaJobs.submitQueue(context, specs)
+            batchNote = if (skipped > 0) (if (skipped == 1) "1 Datei war" else "$skipped Dateien waren") + " nicht lesbar und wurden übersprungen." else ""
+            if (specs.isNotEmpty()) {
+                MediaJobs.submitQueue(context, specs)
+                exportedSettings = started
+            }
         }
+    }
+
+    fun requestClose() { if (unsaved) askLeave = true else onClose() }
+    BackHandler(enabled = unsaved) { askLeave = true }
+    if (askLeave) {
+        AlertDialog(
+            onDismissRequest = { askLeave = false },
+            title = { Text("Änderungen verwerfen?") },
+            text = { Text("Schnitt und Einstellungen sind noch nicht als neue Datei gespeichert und gehen beim Schließen verloren. Das Original bleibt unverändert.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { askLeave = false; onClose() },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("Verwerfen") }
+            },
+            dismissButton = { TextButton(onClick = { askLeave = false }) { Text("Weiter bearbeiten") } },
+        )
     }
 
     Column(
@@ -446,14 +537,15 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Komprimieren und Schneiden", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) { Text("Schließen") }
+            Text("Komprimieren und Schneiden", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
+            TextButton(onClick = { requestClose() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Schließen") }
         }
 
         OutlinedButton(
             enabled = phase != 1,
             onClick = { picker.launch(arrayOf("video/*", "audio/*")) },
         ) { Text(if (uri == null) "Datei(en) wählen" else "Andere Datei(en) wählen") }
+        if (uri == null) Text("Wähle ein Video oder eine Musikdatei. Das Original bleibt unverändert, das Ergebnis wird als neue Datei gespeichert.")
 
         val q = qState
         if (q != null) {
@@ -464,7 +556,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                     null -> "wartet"
                     JobState.RUNNING -> "läuft"
                     JobState.DONE -> "fertig"
-                    JobState.FAILED -> "Fehler: ${item.message}"
+                    JobState.FAILED -> "Fehler: ${EditorLogic.errorText(item.message)}"
                     else -> "abgebrochen"
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -485,7 +577,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
         if (batchNote.isNotEmpty()) Text(batchNote, style = MaterialTheme.typography.bodySmall)
 
         if (probing) Text("Lese Datei …")
-        if (uri != null && !probing && i == null) Text("Diese Datei kann nicht gelesen werden.", color = MaterialTheme.colorScheme.error)
+        if (uri != null && !probing && i == null) Text("Diese Datei kann nicht gelesen werden. Sie ist vielleicht beschädigt oder wurde verschoben. Wähle eine andere Video- oder Musikdatei.", color = MaterialTheme.colorScheme.error)
 
         if (i != null) {
             Text(i.name, style = MaterialTheme.typography.titleMedium)
@@ -534,14 +626,14 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                     }
                 }
 
-                Text("Codec", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Videoformat", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !hevc, onClick = { hevc = false }, label = { Text("H.264 (überall abspielbar)") })
                     FilterChip(selected = hevc, onClick = { hevc = true }, label = { Text("H.265 (kleiner)") })
                 }
 
                 Text("Drehen und Ton", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { rotation = EditorLogic.nextRotation(rotation) },
                         modifier = Modifier
@@ -556,11 +648,12 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                     )
                 }
 
-                Text("Videobitrate: $vKbps kbit/s", style = MaterialTheme.typography.titleSmall)
+                Text("Datenrate: $vKbps kbit/s (höher = besseres Bild, größere Datei)", style = MaterialTheme.typography.titleSmall)
                 Slider(
                     value = vKbps.toFloat(),
                     onValueChange = { vKbps = (it / 50).roundToInt() * 50 },
                     valueRange = 200f..12000f,
+                    modifier = Modifier.semantics { contentDescription = "Datenrate, $vKbps Kilobit pro Sekunde" },
                 )
 
                 Text("Qualität", style = MaterialTheme.typography.titleSmall)
@@ -577,21 +670,25 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                 }
 
                 if (batch.size <= 1) {
-                    Text("Zielgröße (stellt die Videobitrate passend zum Ausschnitt ein)", style = MaterialTheme.typography.titleSmall)
+                    Text("Zielgröße (stellt die Datenrate passend zum Ausschnitt ein)", style = MaterialTheme.typography.titleSmall)
                     val secs = (range.endInclusive - range.start) / 1000f
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TargetSizeLogic.TARGET_MB.forEach { mb ->
                             FilterChip(
                                 selected = false,
+                                enabled = TargetSizeLogic.reachable(TargetSizeLogic.mbToBytes(mb), secs, mute),
                                 onClick = { vKbps = TargetSizeLogic.kbpsForTarget(TargetSizeLogic.mbToBytes(mb), secs, mute) },
                                 label = { Text("$mb MB") },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
                     }
+                    if (TargetSizeLogic.TARGET_MB.any { !TargetSizeLogic.reachable(TargetSizeLogic.mbToBytes(it), secs, mute) }) {
+                        Text("Nicht wählbare Größen sind für diese Länge zu klein. Ein kürzerer Ausschnitt hilft.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
-                        "Gilt für die aktuelle Länge (${secs.roundToInt()} s) und den Ton-Zustand; bei Änderung des Ausschnitts neu antippen. " +
-                            "Das Ergebnis weicht etwas ab, der Encoder hält die Bitrate nur ungefähr.",
+                        "Gilt für die aktuelle Länge (${secs.roundToInt()} s). Nach dem Ändern von Ausschnitt oder Ton neu antippen. " +
+                            "Die fertige Datei kann etwas größer oder kleiner werden.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -614,7 +711,12 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                 "Ausschnitt: ${formatTime(range.start.toLong())} bis ${formatTime(range.endInclusive.toLong())}",
                 style = MaterialTheme.typography.titleSmall,
             )
-            RangeSlider(value = range, onValueChange = { range = it }, valueRange = 0f..dur)
+            RangeSlider(
+                value = range,
+                onValueChange = { if (EditorLogic.spanAllowed(startMs = it.start, endMs = it.endInclusive, durationMs = i.durationMs)) range = it },
+                valueRange = 0f..dur,
+                modifier = Modifier.semantics { contentDescription = "Ausschnitt, Anfang und Ende" },
+            )
             }
 
             val seconds = if (batch.size > 1) i.durationMs / 1000f else (range.endInclusive - range.start) / 1000f
@@ -628,10 +730,11 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
             )
 
+            if (phase == 0 && cancelled) Text("Abgebrochen. Es wurde keine neue Datei gespeichert.")
             when (phase) {
                 1 -> {
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    Text("Läuft im Hintergrund: ${(progress * 100).roundToInt()} %. Diese Seite darf geschlossen werden, Fortschritt und Abbrechen stehen auch in der Benachrichtigung.")
+                    Text((if (waiting) "Wartet auf eine andere Aufgabe." else "Läuft im Hintergrund: ${(progress * 100).roundToInt()} %.") + " Diese Seite darf geschlossen werden, Fortschritt und Abbrechen stehen auch in der Benachrichtigung.")
                     OutlinedButton(onClick = { JobRunner.shared.cancel(jobId) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Abbrechen") }
                 }
                 2 -> {
@@ -642,7 +745,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                             "Gespeichert in ${if (resultMime.startsWith("video")) "Filme" else "Musik"}/Orbitly.",
                     )
                     if (done != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 context.startActivity(
                                     Intent(context, ViewerActivity::class.java).setDataAndType(done, resultMime),
@@ -657,7 +760,7 @@ private fun EditorScreen(initial: Uri?, onClose: () -> Unit) {
                 3 -> {
                     Text("Fehlgeschlagen: $errorText", color = MaterialTheme.colorScheme.error)
                     if (hevc) Text("Tipp: Manche Geräte können kein H.265 schreiben. Dann H.264 wählen.", style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { phase = 0 }) { Text("Zurück") }
+                    Button(onClick = { phase = 0 }) { Text("Einstellungen anpassen") }
                 }
                 else -> if (batch.size > 1) {
                     Button(enabled = qState?.finished != false, onClick = { startBatch() }) {

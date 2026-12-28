@@ -86,19 +86,19 @@ object ArchiveErrors {
                 "Ein Dateiname im Archiv ist für das Dateisystem zu lang."
             t is SecurityException || "permission denied" in m || "eacces" in m || "eperm" in m ||
                 "read-only file system" in m || "erofs" in m ->
-                "Keine Berechtigung zum Schreiben bzw. Lesen (Zugriff auf alle Dateien prüfen)."
+                "Keine Berechtigung für diese Datei oder diesen Ordner. Bitte in den App-Einstellungen den Zugriff auf alle Dateien prüfen."
             "not in gzip format" in m -> "Die Datei ist kein gültiges GZIP-Archiv."
             "end header not found" in m || "zip file is empty" in m || "not a zip" in m ->
                 "Die Datei ist kein gültiges ZIP-Archiv oder unvollständig."
             "compression method" in m || "unsupported" in m ->
-                "Das Archiv nutzt ein nicht unterstütztes Verfahren."
+                "Diese Art der Komprimierung wird nicht unterstützt."
             t is EOFException || "unexpected end" in m || "premature end" in m ->
-                "Das Archiv ist abgeschnitten (unvollständig)."
+                "Das Archiv ist unvollständig (abgeschnitten). Bitte noch einmal herunterladen oder kopieren."
             t is DataFormatException || t is ZipException || "invalid" in m || "crc" in m ->
                 "Das Archiv ist beschädigt."
             t is FileNotFoundException || "no such file" in m || "enoent" in m ->
                 "Datei oder Ordner nicht gefunden."
-            else -> "Fehler: ${t.message ?: t.javaClass.simpleName}"
+            else -> "Das Archiv konnte nicht verarbeitet werden. Vielleicht ist es beschädigt."
         }
         return "$archiveName: $reason"
     }

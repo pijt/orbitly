@@ -83,7 +83,7 @@ class FmSortExtTest {
         assertNull(FmSortExt.referenceOf(emptySet(), l))
         assertNull(FmSortExt.referenceOf(setOf("/x/a", "/x/b"), l))
         assertNull(FmSortExt.referenceOf(setOf("/x/ordner"), l))
-        assertEquals("Bitte genau eine Datei markieren", FmSortExt.NEED_ONE_FILE)
+        assertEquals("Bitte erst genau eine Datei auswählen (lange darauf tippen)", FmSortExt.NEED_ONE_FILE)
     }
 
     @Test fun standardsortierOhneAehnlichkeitUndPruefsumme() {

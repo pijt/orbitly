@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -13,14 +12,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -29,12 +32,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -88,7 +91,12 @@ fun toggled(list: String, name: String): String {
 }
 
 @Composable
-fun SettingsScreen(refresh: Int, onRequestNotifications: () -> Unit, jump: SettingsJump.Target? = null) {
+fun SettingsScreen(
+    refresh: Int,
+    onRequestNotifications: () -> Unit,
+    jump: SettingsJump.Target? = null,
+    notificationsDenied: Boolean = false,
+) {
     val context = LocalContext.current
 
     // refresh wird nur gelesen, damit die Prüfungen nach onResume neu laufen
@@ -96,6 +104,7 @@ fun SettingsScreen(refresh: Int, onRequestNotifications: () -> Unit, jump: Setti
     val overlayOk = Settings.canDrawOverlays(context)
     val notificationsOk = isNotificationGranted(context)
     val a11yOk = isAccessibilityEnabled(context)
+    val shizukuOk = ShizukuBridge.hasPermission()
     var query by rememberSaveable { mutableStateOf("") }
     var openName by rememberSaveable { mutableStateOf("") } // Name des geöffneten Bereichs, leer = Übersicht
     var pickedGroup by rememberSaveable { mutableStateOf("") } // Abschnitt aus einem Suchtreffer, leer = keiner
@@ -110,53 +119,67 @@ fun SettingsScreen(refresh: Int, onRequestNotifications: () -> Unit, jump: Setti
     val capturing = OverlayBus.capturing
     val missing = listOf(overlayOk, notificationsOk, a11yOk).count { !it }
 
+    BackHandler(enabled = open == null && query.isNotEmpty()) { query = "" }
     BackHandler(enabled = open != null) { openName = ""; pickedGroup = "" }
+    // Eigene Scroll-Lage je Bereich: ein Bereich beginnt oben, die Übersicht bleibt, wo sie war.
+    val overviewScroll = rememberScrollState()
+    val sectionScroll = key(openName) { rememberScrollState() }
 
     Column(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(if (open == null) overviewScroll else sectionScroll)
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (open != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { openName = ""; pickedGroup = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text("‹ Zurück") }
-                Text(settingsHeaderTitle(open), style = MaterialTheme.typography.headlineSmall)
+                Text(settingsHeaderTitle(open), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             }
-            SettingsSectionBody(open, overlayOk, notificationsOk, a11yOk, running, capturing, onRequestNotifications, jumpGroup)
-        } else {
-            Text(settingsHeaderTitle(null), style = MaterialTheme.typography.headlineMedium)
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Einstellungen durchsuchen") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+            SettingsSectionBody(
+                section = open,
+                overlayOk = overlayOk,
+                notificationsOk = notificationsOk,
+                a11yOk = a11yOk,
+                shizukuOk = shizukuOk,
+                notificationsDenied = notificationsDenied,
+                running = running,
+                capturing = capturing,
+                onRequestNotifications = onRequestNotifications,
+                jumpTo = jumpGroup,
             )
+        } else {
+            Text(settingsHeaderTitle(null), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            SettingsQueryField(query = query, label = "Einstellungen durchsuchen", onChange = { query = it })
+            if (query.isBlank()) SettingsStartCard(overlayOk = overlayOk, running = running)
             val searching = query.isNotBlank()
             val shown = settingsOrdered(query)
-            if (shown.isEmpty()) {
+            val groupHits = settingsGroupHits(query)
+            if (shown.isEmpty() && groupHits.isEmpty()) {
                 Text("Keine Einstellung gefunden.", style = MaterialTheme.typography.bodyMedium)
+                SettingsHint("Versuche ein kürzeres oder anderes Wort.")
             } else if (searching) {
                 shown.forEach { s ->
                     SettingsTile(s, if (s == SettingsSection.PERMISSIONS) permissionsHint(missing) else null, settingsHitArea(s)) { openSection(s) }
                 }
-                settingsGroupHits(query).forEach { hit ->
+                groupHits.forEach { hit ->
                     SettingsGroupHitTile(hit) { openSection(hit.section, hit.group.id) }
                 }
             } else {
                 val recentSections = SettingsRecent.parse(recent)
                 if (recentSections.isNotEmpty()) {
-                    Text("Zuletzt geöffnet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Zuletzt geöffnet", Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     recentSections.forEach { s ->
                         androidx.compose.material3.HorizontalDivider()
                         SettingsTile(s, if (s == SettingsSection.PERMISSIONS) permissionsHint(missing) else null) { openSection(s) }
                     }
                 }
                 SettingsTileGroup.entries.forEach { g ->
-                    Text(g.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(g.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     g.sections.forEach { s ->
                         androidx.compose.material3.HorizontalDivider()
                         SettingsTile(s, if (s == SettingsSection.PERMISSIONS) permissionsHint(missing) else null) { openSection(s) }
@@ -170,12 +193,15 @@ fun SettingsScreen(refresh: Int, onRequestNotifications: () -> Unit, jump: Setti
 }
 
 /** Inhalt eines einzelnen Bereichs (bisher der ausgeklappte Teil). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsSectionBody(
     section: SettingsSection,
     overlayOk: Boolean,
     notificationsOk: Boolean,
     a11yOk: Boolean,
+    shizukuOk: Boolean,
+    notificationsDenied: Boolean,
     running: Boolean,
     capturing: Boolean,
     onRequestNotifications: () -> Unit,
@@ -186,101 +212,40 @@ private fun SettingsSectionBody(
         Text(settingsSummary(section), style = MaterialTheme.typography.bodyMedium)
         when (section) {
             SettingsSection.PERMISSIONS -> {
-            StatusRow(
-                title = "Über anderen Apps anzeigen",
-                ok = overlayOk,
-                actionLabel = "Öffnen",
-            ) {
-                startSettingsSafely(
-                    context,
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
-                )
-            }
-            StatusRow(
-                title = "Benachrichtigungen (für den Dienst)",
-                ok = notificationsOk,
-                actionLabel = "Erlauben",
-                onAction = onRequestNotifications,
+            SettingsPermissionsPanel(
+                overlayOk = overlayOk,
+                notificationsOk = notificationsOk,
+                a11yOk = a11yOk,
+                shizukuOk = shizukuOk,
+                notificationsDenied = notificationsDenied,
+                onRequestNotifications = onRequestNotifications,
             )
-            StatusRow(
-                title = "Bedienungshilfe (Gesten-Aktionen, Auto-Ausblenden)",
-                ok = a11yOk,
-                actionLabel = "Öffnen",
-            ) {
-                startSettingsSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), Intent(Settings.ACTION_SETTINGS))
-            }
-            StatusRow(
-                title = "Shizuku-Zugriff (Apps beenden, Dateien)",
-                ok = ShizukuBridge.hasPermission(),
-                actionLabel = "Erlauben",
-            ) { ShizukuBridge.requestPermission() }
-            if (!ShizukuBridge.isAvailable()) {
-                Text(
-                    "Shizuku läuft nicht. Starte die Shizuku-App und aktiviere den Dienst, dann hier den Zugriff erlauben.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
             }
             SettingsSection.FLOW_BUTTON -> {
             Button(
-                onClick = {
-                    val intent = Intent(context, OverlayService::class.java)
-                    if (running) context.stopService(intent)
-                    else ContextCompat.startForegroundService(context, intent)
-                },
-                enabled = overlayOk,
+                onClick = { settingsToggleButton(context, running) },
+                enabled = overlayOk || running,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (running) "Schwebenden Button beenden" else "Schwebenden Button starten")
             }
-            SwitchRow("Button auf Berechtigungsseiten ausblenden", AppSettings.autoHide, hint = "Der schwebende Button verschwindet, solange eine Berechtigungsseite offen ist. Dafür ist die Bedienungshilfe nötig.") {
+            if (!overlayOk) {
+                Text(
+                    "Zum Starten fehlt das Recht „Über anderen Apps anzeigen“.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                OutlinedButton(onClick = { settingsOpenOverlayAccess(context) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Erlaubnis öffnen")
+                }
+            }
+            SwitchRow("Button auf Berechtigungsseiten ausblenden", AppSettings.autoHide, hint = "Der schwebende Button verschwindet, solange eine Berechtigungsseite offen ist. Android lässt dort sonst manche Knöpfe nicht zu.") {
                 AppSettings.setAutoHide(context, it)
             }
-            FlowSettingsPanel(jumpTo)
-            FlowMenuEditorPanel()
-
-            Text("Screenshot und Aufnahme", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Der Screenshot-Dienst hält den Bildschirm bereit. Android fragt dafür einmal nach der Erlaubnis, danach geht ein Screenshot sofort. Ordne ihn unten einer Geste zu.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Button(
-                onClick = {
-                    if (capturing) {
-                        context.startService(
-                            Intent(context, CaptureService::class.java).setAction(CaptureService.ACTION_STOP),
-                        )
-                    } else {
-                        context.startActivity(Intent(context, CaptureRequestActivity::class.java))
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (capturing) "Screenshot-Dienst beenden" else "Screenshot-Dienst starten")
+            if (AppSettings.autoHide && !a11yOk) {
+                SettingsNeedsAccessibility("Wirkt erst, wenn die Bedienungshilfe eingeschaltet ist.")
             }
-            RecordingSettingsPanel()
-            OutlinedButton(
-                onClick = {
-                    val service = CaptureService.instance
-                    if (service != null) {
-                        if (service.isRecording) service.stopRecording() else service.startRecording()
-                    }
-                },
-                enabled = capturing,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (OverlayBus.recording) "Bildschirmaufnahme stoppen" else "Bildschirmaufnahme starten")
-            }
-            SwitchRow("Wasserzeichen mit App-Symbol im Screenshot", AppSettings.watermark) {
-                AppSettings.setWatermark(context, it)
-            }
-            SwitchRow("Screenshot vor dem Speichern bestätigen (Vorschau)", AppSettings.confirmScreenshot, hint = "Du siehst eine Vorschau und bestätigst, bevor der Screenshot gespeichert wird.") {
-                AppSettings.setConfirmScreenshot(context, it)
-            }
-            SwitchRow("Button während der Aufnahme ausblenden", AppSettings.hideDuringRecording, hint = "Der schwebende Button wird ausgeblendet, solange eine Bildschirmaufnahme läuft.") {
-                AppSettings.setHideDuringRecording(context, it)
-            }
+            FlowSettingsPanel(jumpTo = jumpTo, capture = { CaptureSettings(capturing) })
             }
             SettingsSection.WINDOW -> {
             WindowSettingsPanel(jumpTo)
@@ -322,8 +287,9 @@ private fun SettingsSectionBody(
             ) { Text("Medienbibliothek öffnen") }
             }
             SettingsSection.APPEARANCE -> {
-            Text("Modus", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsHeading("Hell oder dunkel")
+            SettingsHint("„System“ richtet sich nach der Einstellung deines Geräts.")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
                     FilterChip(
                         selected = AppSettings.themeMode == mode,
@@ -333,8 +299,9 @@ private fun SettingsSectionBody(
                     )
                 }
             }
-            Text("Akzentfarbe", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsHeading("Akzentfarbe")
+            SettingsHint("Farbe für Knöpfe, Überschriften und den schwebenden Button.")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Accent.entries.forEach { accent ->
                     FilterChip(
                         selected = AppSettings.accent == accent,
@@ -353,28 +320,56 @@ private fun SettingsSectionBody(
     }
 }
 
+/** Screenshot-Dienst, Aufnahme und die Schalter dazu (Abschnitt „Screenshot und Aufnahme“). */
 @Composable
-fun StatusRow(title: String, ok: Boolean, actionLabel: String, onAction: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun CaptureSettings(capturing: Boolean) {
+    val context = LocalContext.current
+    SettingsHeading("Screenshot und Aufnahme")
+    SettingsHint(
+        "Der Screenshot-Dienst hält den Bildschirm bereit. Android fragt dafür einmal nach der Erlaubnis, danach geht ein Screenshot sofort. Welche Geste ihn auslöst, legst du unter „Gesten“ fest.",
+    )
+    Button(
+        onClick = {
+            if (capturing) {
+                context.startService(
+                    Intent(context, CaptureService::class.java).setAction(CaptureService.ACTION_STOP),
+                )
+            } else {
+                context.startActivity(Intent(context, CaptureRequestActivity::class.java))
+            }
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                if (ok) "Erteilt" else "Fehlt",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-            )
-        }
-        if (!ok) OutlinedButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
+        Text(if (capturing) "Screenshot-Dienst beenden" else "Screenshot-Dienst starten")
+    }
+    if (!capturing) SettingsHint("Serie und Bildschirmaufnahme gehen erst, wenn der Screenshot-Dienst läuft.")
+    RecordingSettingsPanel()
+    OutlinedButton(
+        onClick = {
+            val service = CaptureService.instance
+            if (service != null) {
+                if (service.isRecording) service.stopRecording() else service.startRecording()
+            }
+        },
+        enabled = capturing,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) {
+        Text(if (OverlayBus.recording) "Bildschirmaufnahme stoppen" else "Bildschirmaufnahme starten")
+    }
+    SwitchRow("App-Symbol im Screenshot", AppSettings.watermark, hint = "Setzt das Symbol der gezeigten App als Wasserzeichen ins Bild.") {
+        AppSettings.setWatermark(context, it)
+    }
+    SwitchRow("Screenshot vor dem Speichern ansehen", AppSettings.confirmScreenshot, hint = "Du siehst eine Vorschau und bestätigst, bevor der Screenshot gespeichert wird.") {
+        AppSettings.setConfirmScreenshot(context, it)
+    }
+    SwitchRow("Button während der Aufnahme ausblenden", AppSettings.hideDuringRecording, hint = "Der schwebende Button ist im Video nicht zu sehen.") {
+        AppSettings.setHideDuringRecording(context, it)
     }
 }
 
 /**
  * Schalter-Zeile: die ganze Zeile ist die Tippfläche (mindestens 56 dp hoch), optional mit kurzer Beschreibung darunter.
- * Die Bedienungshilfe liest Beschriftung und Zustand als einen Schalter.
+ * Die Bedienungshilfe liest Beschriftung, Beschreibung und Zustand als einen Schalter.
  */
 @Composable
 fun SwitchRow(label: String, checked: Boolean, hint: String? = null, onChange: (Boolean) -> Unit) {
@@ -390,8 +385,7 @@ fun SwitchRow(label: String, checked: Boolean, hint: String? = null, onChange: (
             Text(label)
             if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(modifier = Modifier.semantics { contentDescription = label },
-            checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

@@ -1,5 +1,7 @@
 package app.orbitly
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.composed
 import android.widget.Toast
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -55,15 +57,18 @@ object AppNavLogic {
 }
 
 /** Wischen zwischen Hauptansichten. Greift nur bei waagerechter Bewegung, senkrechtes Scrollen bleibt unberührt. */
-fun Modifier.appNavSwipe(enabled: Boolean = true, onPrev: () -> Unit, onNext: () -> Unit): Modifier =
-    if (!enabled) this else this.pointerInput(Unit) {
+fun Modifier.appNavSwipe(enabled: Boolean = true, onPrev: () -> Unit, onNext: () -> Unit): Modifier = composed {
+    // pointerInput(Unit) startet nicht neu: ohne diese Zustände bliebe es bei den Zielen der zuerst gezeigten Ansicht.
+    val prev by rememberUpdatedState(onPrev)
+    val next by rememberUpdatedState(onNext)
+    if (!enabled) Modifier else Modifier.pointerInput(Unit) {
         var total = 0f
         detectHorizontalDragGestures(
             onDragStart = { total = 0f },
             onDragEnd = {
                 when (AppNavLogic.swipeDirection(total)) {
-                    1 -> onNext()
-                    -1 -> onPrev()
+                    1 -> next()
+                    -1 -> prev()
                     else -> Unit
                 }
                 total = 0f
@@ -72,6 +77,7 @@ fun Modifier.appNavSwipe(enabled: Boolean = true, onPrev: () -> Unit, onNext: ()
             onHorizontalDrag = { _, dx -> total += dx },
         )
     }
+}
 
 /** Kleines Menü „Weitere Apps“: springt in die anderen Orbitly-Apps. */
 @Composable

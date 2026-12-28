@@ -3,11 +3,15 @@ package app.orbitly
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -17,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -118,6 +123,7 @@ class DownloadTargetActivity : ComponentActivity() {
         val id = intent.getIntExtra(EXTRA_ID, -1)
         val req = DownloadPending.peek(id)
         if (req == null) {
+            Toast.makeText(this, "Dieser Download ist nicht mehr verfügbar. Starte ihn auf der Seite erneut.", Toast.LENGTH_LONG).show()
             finish()
             return
         }
@@ -172,8 +178,8 @@ class DownloadTargetActivity : ComponentActivity() {
 
 @Composable
 private fun DownloadTargetDialog(startName: String, startDir: String, onOk: (String, String) -> Unit, onCancel: () -> Unit) {
-    var name by remember { mutableStateOf(startName) }
-    var dir by remember { mutableStateOf(startDir) }
+    var name by rememberSaveable { mutableStateOf(startName) }
+    var dir by rememberSaveable { mutableStateOf(startDir) }
     var picker by remember { mutableStateOf(false) }
     val cleanDir = DownloadTargetLogic.cleanDir(dir)
     val cleanName = Downloader.safeFileName(name)
@@ -181,11 +187,13 @@ private fun DownloadTargetDialog(startName: String, startDir: String, onOk: (Str
         onDismissRequest = onCancel,
         title = { Text("Herunterladen") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Dateiname") },
+                    isError = name.isBlank(),
+                    supportingText = if (name.isBlank()) ({ Text("Bitte einen Dateinamen eingeben.") }) else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -194,10 +202,10 @@ private fun DownloadTargetDialog(startName: String, startDir: String, onOk: (Str
                     onValueChange = { dir = it },
                     label = { Text("Zielordner") },
                     isError = cleanDir == null,
-                    supportingText = if (cleanDir == null) ({ Text("Bitte einen absoluten Pfad angeben.") }) else null,
+                    supportingText = if (cleanDir == null) ({ Text("Dieser Ordner ist ungültig. Tippe auf „Ordner wählen …“.") }) else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(onClick = { picker = true }) { Text("Ordner wählen …") }
+                OutlinedButton(onClick = { picker = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner wählen …") }
             }
         },
         confirmButton = {

@@ -121,6 +121,25 @@ class MusicLibraryTest {
         assertEquals(1, r.missing)
     }
 
+    @Test fun albumCountSingular() {
+        assertEquals("1 Album", MusicLogic.albumCount(1))
+        assertEquals("2 Alben", MusicLogic.albumCount(2))
+        assertEquals("1 Album", MusicLogic.artists(listOf(t("a"), t("b"))).single().subtitle)
+    }
+
+    @Test fun missingTextSingularAndPlural() {
+        assertEquals("1 Datei der Liste fehlt und wird übersprungen.", MusicLogic.missingText(1))
+        assertEquals("3 Dateien der Liste fehlen und werden übersprungen.", MusicLogic.missingText(3))
+    }
+
+    @Test fun currentTrackIsNamedInWords() {
+        assertEquals("A · X", MusicLogic.withState("A · X", null))
+        assertEquals("Läuft gerade · A · X", MusicLogic.withState("A · X", true))
+        assertEquals("Pausiert · A · X", MusicLogic.withState("A · X", false))
+        assertEquals("Pausiert", MusicLogic.withState(null, false))
+        assertEquals("", MusicLogic.withState(null, null))
+    }
+
     @Test fun miniTitlePriority() {
         val known = mapOf("content://m/x" to t("Bekannt", uri = "content://m/x"))
         assertEquals("Meta", MusicLogic.miniTitle(" Meta ", "content://m/x", known))

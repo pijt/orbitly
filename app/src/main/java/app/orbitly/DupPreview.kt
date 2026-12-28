@@ -11,10 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -147,10 +152,8 @@ fun dupAudioText(path: String): State<String?> = produceState<String?>(null, pat
 }
 
 @Composable
-private fun dupBitmap(item: FileItem, sizePx: Int, atMs: Long? = null): State<Bitmap?> =
-    produceState<Bitmap?>(null, item.path, item.modified, sizePx, atMs) {
-        value = if (atMs == null) DupPreviewLoader.thumb(item, sizePx) else DupPreviewLoader.frame(item, atMs, sizePx)
-    }
+private fun dupBitmap(item: FileItem, sizePx: Int): State<Bitmap?> =
+    produceState<Bitmap?>(null, item.path, item.modified, sizePx) { value = DupPreviewLoader.thumb(item, sizePx) }
 
 /** Kleines Vorschaubild; bei Audio bleibt die Fläche mit Text "Audio". */
 @Composable
@@ -194,29 +197,33 @@ private fun DupDetails(item: FileItem, showPath: Boolean) {
 
 @Composable
 private fun DupBigImage(item: FileItem, sizePx: Int, atMs: Long?, modifier: Modifier = Modifier) {
-    val bmp by dupBitmap(item, sizePx, atMs)
+    // Erst nach dem Laden „Keine Vorschau“ melden, vorher den Ladezustand zeigen
+    val loaded by produceState<Pair<Boolean, Bitmap?>>(false to null, item.path, item.modified, sizePx, atMs) {
+        value = true to (if (atMs == null) DupPreviewLoader.thumb(item, sizePx) else DupPreviewLoader.frame(item, atMs, sizePx))
+    }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        val b = bmp
+        val b = loaded.second
         if (b != null) Image(b.asImageBitmap(), item.name, Modifier.fillMaxWidth(), contentScale = ContentScale.Fit)
-        else Text("Keine Vorschau", style = MaterialTheme.typography.labelSmall)
+        else Text(if (loaded.first) "Keine Vorschau möglich" else "Vorschau wird geladen …", style = MaterialTheme.typography.labelSmall)
     }
 }
 
 /** Große Vorschau einer Datei: Bild groß, Video als Standbild mit "Abspielen", Audio als Text. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DupPreviewDialog(item: FileItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(
-                Modifier.statusBarsPadding().padding(12.dp).verticalScroll(rememberScrollState()),
+                Modifier.statusBarsPadding().navigationBarsPadding().padding(12.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!DupPreviewLoader.isAudio(item.name)) {
                     DupBigImage(item, 1600, if (DupPreviewLoader.isVideo(item.name)) 0L else null, Modifier.fillMaxWidth().height(420.dp))
                 }
                 DupDetails(item, showPath = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (DupPreviewLoader.isVideo(item.name)) {
                         OutlinedButton(onClick = {
                             VideoPlayerActivity.start(context, listOf(DupPreviewLoader.uriFor(context, item.path)), 0)
@@ -234,8 +241,8 @@ fun DupPreviewDialog(item: FileItem, onDismiss: () -> Unit) {
 fun DupCompareDialog(a: FileItem, b: FileItem, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.statusBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Vergleich", style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.statusBarsPadding().navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Vergleich", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 Row(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DupCompareColumn(a, Modifier.weight(1f))
                     DupCompareColumn(b, Modifier.weight(1f))

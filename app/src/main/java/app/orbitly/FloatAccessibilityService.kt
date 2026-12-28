@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 /**
@@ -64,6 +65,8 @@ class FloatAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         instance = null
         handler.removeCallbacksAndMessages(null)
+        // Ohne Bedienungshilfe hebt niemand mehr das Ausblenden auf: Button wieder zeigen.
+        OverlayService.instance?.setHiddenByRule(false)
         return super.onUnbind(intent)
     }
 
@@ -114,23 +117,30 @@ class FloatAccessibilityService : AccessibilityService() {
 
     /**
      * Kleinstes Bild-/Text-Objekt (Typ, Bounds, Text) an einem Bildschirmpunkt, ohne das eigene Fenster.
-     * null, wenn dort nichts erkannt wird. Für den Auswahl-Modus.
+     * null, wenn dort nichts erkannt wird. Für den Auswahl-Modus; nicht auf dem Hauptthread aufrufen,
+     * eine hängende App lässt die Abfrage sekundenlang warten.
      */
     fun nodeAt(x: Int, y: Int): ScreenPickTarget? {
-        val roots = windows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .filter { w -> Rect().also { w.getBoundsInScreen(it) }.contains(x, y) }
-            .mapNotNull { it.root }
-            .filter { it.packageName?.toString() != packageName }
-            .ifEmpty {
-                listOfNotNull(rootInActiveWindow?.takeIf { it.packageName?.toString() != packageName })
-            }
-        for (root in roots) {
-            val found = mutableListOf<ScreenPickTarget>()
-            ScreenPickNodes.collect(root, x, y, found)
-            ScreenPickLogic.chooseTarget(found, x.toFloat(), y.toFloat())?.let { return it }
+        var anyRoot = false
+        for (w in windows) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            if (!Rect().also { w.getBoundsInScreen(it) }.contains(x, y)) continue
+            val root = w.root ?: continue
+            if (root.packageName?.toString() == packageName) continue
+            anyRoot = true
+            pickIn(root, x, y)?.let { return it }
+            // Dialog im Vordergrund ohne Treffer: nicht den verdeckten Inhalt dahinter nehmen.
+            if (w.isFocused) return null
         }
-        return null
+        if (anyRoot) return null
+        val active = rootInActiveWindow?.takeIf { it.packageName?.toString() != packageName } ?: return null
+        return pickIn(active, x, y)
+    }
+
+    private fun pickIn(root: AccessibilityNodeInfo, x: Int, y: Int): ScreenPickTarget? {
+        val found = mutableListOf<ScreenPickTarget>()
+        ScreenPickNodes.collect(root, x, y, found)
+        return ScreenPickLogic.chooseTarget(found, x.toFloat(), y.toFloat())
     }
 
     /** Sichtbarer Text aller App-Fenster außer dem eigenen. Leer, wenn die Apps nichts hergeben. */

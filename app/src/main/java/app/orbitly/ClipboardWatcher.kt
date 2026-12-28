@@ -237,7 +237,8 @@ class ClipboardWatcher(
                 ),
             )
         } catch (e: Exception) {
-            ClipboardStore.report("Zwischenablage nicht lesbar: ${e.message}")
+            android.util.Log.d("ClipboardWatcher", "launchGrab failed: ${e.message}")
+            ClipboardStore.report("Zwischenablage nicht lesbar. Öffne den Verlauf und tippe auf „Jetzt übernehmen“.")
         }
         handler.postDelayed({ grabbing = false }, GRAB_COOLDOWN_MS)
     }
@@ -293,6 +294,8 @@ class ClipboardWatcher(
          * Mit [async] wird nicht auf dem aufrufenden (Haupt-)Thread geschrieben; Ergebnis STORED heißt dann „wird gespeichert“.
          */
         fun readClip(context: Context, async: Boolean = false): ClipResult {
+            // Der Verlauf gehört zum Normalbetrieb: im Privat-Modus Kopiertes würde sonst dort auftauchen.
+            if (PrivateMode.active) return ClipResult.SKIPPED
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = try {
                 clipboard.primaryClip
@@ -321,6 +324,8 @@ class ClipboardWatcher(
         /** Wie [readClip], schreibt aber zusätzlich den Status, der im Verlauf angezeigt wird. */
         fun readAndReport(context: Context, async: Boolean = false): ClipResult {
             val result = readClip(context, async)
+            // Kein Status: er bliebe nach dem Privat-Modus im normalen Verlauf stehen.
+            if (PrivateMode.active) return result
             val time = SimpleDateFormat("HH:mm:ss", Locale.GERMANY).format(Date())
             ClipboardStore.report(
                 when (result) {

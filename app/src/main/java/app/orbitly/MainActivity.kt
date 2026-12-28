@@ -1,12 +1,9 @@
 package app.orbitly
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,15 +14,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
 
     private var tick by mutableIntStateOf(0)
     private var jump by mutableStateOf<SettingsJump.Target?>(null)
 
+    /** Abgelehnt: Android zeigt die Abfrage dann oft nicht mehr, deshalb führt der Knopf in die Systemeinstellungen. */
+    private var notificationsDenied by mutableStateOf(false)
+
     private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notificationsDenied = !granted
+            tick++
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,6 +41,7 @@ class MainActivity : ComponentActivity() {
                     SettingsScreen(
                         refresh = tick,
                         jump = jump,
+                        notificationsDenied = notificationsDenied,
                         onRequestNotifications = {
                             if (Build.VERSION.SDK_INT >= 33) {
                                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)

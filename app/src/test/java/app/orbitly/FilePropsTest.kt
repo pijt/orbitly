@@ -55,6 +55,7 @@ class FilePropsTest {
     fun berechtigungstext() {
         val f = tmp.newFile("p.txt")
         assertTrue(FileProps.permissionText(FileProps.details(f)).startsWith("r"))
+        assertEquals("Lesen und ändern", FileProps.accessText(FileProps.details(f)))
     }
 
     @Test

@@ -47,7 +47,7 @@ object FileJobs {
             ctx.throwIfCancelled()
             ctx.items(i, paths.size, File(p).name)
             val err = delete(p)
-            if (err == null) done++ else errors += "${File(p).name}: $err"
+            if (err == null) done++ else errors += "${File(p).name}: ${JobErrorText.text(err)}"
         }
         return OpResult(done, 0, errors, emptyList())
     }
@@ -94,7 +94,7 @@ object FileJobs {
                 throw ArchiveErrors.wrap(e, archive.name)
             }
         }
-        JobOutcome("Entpackt: ${archive.name} (${created.size} Einträge)", payload = created.map { it.absolutePath })
+        JobOutcome("Entpackt: ${archive.name} (${created.size} ${if (created.size == 1) "Eintrag" else "Einträge"})", payload = created.map { it.absolutePath })
     }
 
     /** Konfliktentscheidung ohne Rückfrage. */

@@ -211,13 +211,13 @@ object MediaJobs {
             val saved = withContext(Dispatchers.IO) {
                 saveToMediaStore(appContext, outFile, MediaJobLogic.outName(spec), MediaJobLogic.mime(spec), MediaJobLogic.isVideo(spec))
             }
-            if (saved == null) JobOutcome.failed("Die fertige Datei konnte nicht gespeichert werden.")
+            if (saved == null) JobOutcome.failed("Die fertige Datei konnte nicht gespeichert werden. Bitte freien Speicherplatz prüfen.")
             else JobOutcome(
                 "Gespeichert: ${MediaJobLogic.outName(spec)} (${ProgressFormat.bytes(size)})",
                 payload = MediaExportResult(saved, size, MediaJobLogic.mime(spec)),
             )
         } catch (e: ExportException) {
-            JobOutcome.failed(e.message ?: "Unbekannter Fehler")
+            JobOutcome.failed(JobErrorText.media(e.errorCode))
         } finally {
             outFile.delete()
             activeExports -= outFile.name

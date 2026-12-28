@@ -39,7 +39,7 @@ object OcrGeometry {
     fun upscaleFactor(width: Int, height: Int): Int =
         if (width > 0 && height > 0 && minOf(width, height) < SMALL_SIDE_PX) 2 else 1
 
-    /** Faktor Bildschirm → Bitmap aus der echten Bildgröße und der Fenstergröße (0 oder weniger gilt als 1). */
+    /** Faktor Bildschirm → Bitmap aus der echten Bildgröße und der Fenstergröße (0 oder weniger gilt als 1); vertauscht: Bitmap → Bildschirm. */
     fun scale(bitmapSize: Int, windowSize: Int): Float =
         if (bitmapSize > 0 && windowSize > 0) bitmapSize.toFloat() / windowSize else 1f
 
@@ -393,9 +393,7 @@ class TextPickerOverlay(
             setOnClickListener { onClick() }
         }
 
-        fun row(vararg buttons: Button) = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+        fun row(vararg buttons: Button) = ScreenPickFlowLayout(context, 0).apply {
             buttons.forEach { addView(it) }
         }
 
@@ -423,9 +421,12 @@ class TextPickerOverlay(
                 val r = region ?: return@button
                 withFrame { bmp ->
                     val crop = crop(bmp, r) ?: return@withFrame
+                    toast("Text wird erkannt …")
                     OcrEngine.processUpscaled(
                         crop,
                         onResult = { res ->
+                            // Inzwischen geschlossen: kein Ergebnisfenster mehr aufdrängen.
+                            if (root == null) return@processUpscaled
                             val t = res.text.trim()
                             if (t.isEmpty()) {
                                 toast("Kein Text erkannt")
@@ -446,8 +447,9 @@ class TextPickerOverlay(
                 val r = region ?: return@button
                 withFrame { bmp ->
                     val crop = crop(bmp, r) ?: return@withFrame
-                    val uri = ScreenshotStore.save(context, crop)
-                    toast(if (uri != null) "Gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen")
+                    ScreenshotStore.saveAsync(context, crop) { uri ->
+                        toast(if (uri != null) "Gespeichert in Bilder/Orbitly" else ScreenshotStore.SAVE_FAILED)
+                    }
                     dismiss()
                 }
             },
@@ -524,10 +526,16 @@ class TextPickerOverlay(
 
         val rootFrame = FrameLayout(context)
         rootFrame.addView(picker, FrameLayout.LayoutParams(-1, -1))
+        // Leiste immer über der Navigationsleiste und neben einem Kamera-Ausschnitt
+        val (screenW, screenH) = ScreenPickWindow.screenSize(wm)
+        val area = ScreenPickWindow.safeArea(context, wm)
         rootFrame.addView(
             panel,
             FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(72)
+                leftMargin = area.left
+                rightMargin = screenW - area.right
+                topMargin = area.top
+                bottomMargin = maxOf(dp(72), screenH - area.bottom + dp(8))
             },
         )
 
@@ -535,11 +543,9 @@ class TextPickerOverlay(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.START }
+        ).also { ScreenPickWindow.alignToScreen(it) }
 
         try {
             wm.addView(rootFrame, params)
@@ -573,6 +579,7 @@ class TextPickerOverlay(
             val bmp = host.grab()
             host.hideButton(false)
             r.visibility = View.VISIBLE
+            if (root == null) return@postDelayed
             if (bmp == null) {
                 Toast.makeText(context, "Noch kein Bild verfügbar, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
             } else {
@@ -583,10 +590,8 @@ class TextPickerOverlay(
     }
 
     private fun crop(bmp: Bitmap, r: Rect): Bitmap? {
-        // Echte Fenstergröße (Overlay deckt den ganzen Bildschirm); Rückfall auf die Anzeigegröße
-        val dm = context.resources.displayMetrics
-        val winW = root?.width?.takeIf { it > 0 } ?: dm.widthPixels
-        val winH = root?.height?.takeIf { it > 0 } ?: dm.heightPixels
+        // Der Bereich kommt in Bildschirmpixeln (rawX/rawY), also zählt die Bildschirm-, nicht die Fenstergröße.
+        val (winW, winH) = ScreenPickWindow.screenSize(wm)
         val b = OcrGeometry.cropBounds(r.left, r.top, r.right, r.bottom, bmp.width, bmp.height, winW, winH) ?: return null
         return runCatching { Bitmap.createBitmap(bmp, b[0], b[1], b[2] - b[0], b[3] - b[1]) }.getOrNull()
     }
@@ -596,6 +601,7 @@ class TextPickerOverlay(
         scanner.process(InputImage.fromBitmap(bitmap, 0))
             .addOnCompleteListener { runCatching { scanner.close() } }
             .addOnSuccessListener { codes ->
+                if (root == null) return@addOnSuccessListener
                 val values = codes.mapNotNull { it.rawValue }.filter { it.isNotBlank() }
                 if (values.isEmpty()) {
                     Toast.makeText(context, "Kein Code erkannt", Toast.LENGTH_SHORT).show()
@@ -612,6 +618,7 @@ class TextPickerOverlay(
     fun dismiss() {
         root?.let { runCatching { wm.removeView(it) } }
         root = null
+        frame = null
         OcrEngine.release()
     }
 }

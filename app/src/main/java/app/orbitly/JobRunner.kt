@@ -90,7 +90,7 @@ class JobRunner(
                     end = JobState.CANCELLED // z. B. ArchiveCancelledException nach Abbruch
                 } else {
                     end = JobState.FAILED
-                    error = e.message ?: e.javaClass.simpleName
+                    error = JobErrorText.describe(e)
                 }
             }
             withContext(NonCancellable) {

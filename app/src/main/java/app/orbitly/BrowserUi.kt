@@ -1,5 +1,6 @@
 package app.orbitly
 
+import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,6 +12,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +28,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -60,29 +72,109 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
+/** Schalterzeile: die ganze Zeile ist antippbar und wird als ein Schalter vorgelesen. */
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onChange)
+fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
+/** Knopf einer Leiste; [desc] ist der vorgelesene Name, wenn [label] nur ein Zeichen ist. */
 @Composable
-private fun BarButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun BarButton(label: String, enabled: Boolean = true, desc: String? = null, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
         enabled = enabled,
+        // Symbol-Knöpfe auf 48 dp begrenzen, sonst bleibt auf schmalen Displays kein Platz für die Adresse.
+        modifier = if (desc != null) Modifier.widthIn(min = 48.dp).semantics { contentDescription = desc } else Modifier,
         contentPadding = PaddingValues(horizontal = 10.dp),
-    ) { Text(label) }
+    ) { Text(label, maxLines = 1) }
 }
 
+/** Kompaktes Eingabefeld der Leisten (48 dp hoch) mit Platzhalter und Knopf zum Leeren. */
+@Composable
+private fun BarTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    modifier: Modifier = Modifier,
+    showClear: Boolean = false,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = modifier.semantics { contentDescription = placeholder },
+        decorationBox = { inner ->
+            Row(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+                    .padding(start = 12.dp, end = if (showClear) 0.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) {
+                        Text(
+                            placeholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    inner()
+                }
+                if (showClear) BarButton("✕", desc = "Eingabe leeren") { onValueChange("") }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
     var field by remember { mutableStateOf(browser.currentUrl) }
     var typing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(browser.currentUrl) { field = browser.currentUrl; typing = false }
+    var editing by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+
+    // Während der Eingabe überschreibt die Seite den Text nicht; danach steht wieder die echte Adresse da.
+    LaunchedEffect(browser.currentUrl, editing) {
+        if (!editing) { field = browser.currentUrl; typing = false }
+    }
+    val hostView = LocalView.current
+    // Eingabe beenden: Tastatur zu, Fokus zurück an den Fensterrahmen (sonst käme die Zurück-Taste dort nicht mehr an).
+    fun endEditing() {
+        focus.clearFocus()
+        editing = false
+        typing = false
+        var p = hostView.parent
+        while (p is View) {
+            if (p.isFocusableInTouchMode) { p.requestFocus(); break }
+            p = p.parent
+        }
+    }
+    fun go(input: String) {
+        browser.sheet = 0
+        endEditing()
+        browser.load(input)
+    }
     LaunchedEffect(Unit) { browser.startIfNeeded() }
     val bookmarked = remember(BrowserStore.version, browser.currentUrl) {
         BrowserStore.isBookmarked(browser.currentUrl)
@@ -95,6 +187,9 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
     val shown = BarLogic.barsShown(browser.barsVisible, autohide, browser.fullscreen)
     val tabBar = BarLogic.showTabBar(browser.tabs.size, tabsAlways)
     val sheet = browser.sheet
+    // Ausgeblendete Leisten beenden die Eingabe, sonst blieben die übrigen Knöpfe danach verborgen.
+    LaunchedEffect(shown) { if (!shown) editing = false }
+    val addressOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go)
     val suggestions = remember(field, typing, BrowserStore.version) {
         if (typing) BrowserStore.suggestions(field.trim(), 5) else emptyList()
     }
@@ -119,32 +214,36 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
         if (shown) {
             if (compact) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BarButton("←", browser.canGoBack) { browser.sheet = 0; browser.goBack() }
-                    BarButton("→", browser.canGoForward) { browser.sheet = 0; browser.goForward() }
-                    BasicTextField(
+                    if (!editing) {
+                        BarButton("←", browser.canGoBack, desc = "Seite zurück") { browser.sheet = 0; browser.goBack() }
+                        if (browser.canGoForward) {
+                            BarButton("→", desc = "Seite vor") { browser.sheet = 0; browser.goForward() }
+                        }
+                    }
+                    BarTextField(
                         value = field,
                         onValueChange = { field = it; typing = true },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { typing = false; browser.sheet = 0; browser.load(field) }),
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        placeholder = "Adresse oder Suche",
+                        keyboardOptions = addressOptions,
+                        keyboardActions = KeyboardActions(onGo = { go(field) }),
+                        modifier = Modifier.weight(1f).onFocusChanged { editing = it.isFocused },
+                        showClear = editing && field.isNotEmpty(),
                     )
-                    BarButton(if (browser.progress < 100) "✕" else "⟳") { browser.reloadOrStop() }
-                    BarButton(if (bookmarked) "★" else "☆") { browser.toggleBookmark() }
-                    BarButton("⋮") { browser.panelOpen = !browser.panelOpen }
+                    if (editing) {
+                        BarButton("Abbrechen") { endEditing() }
+                    } else {
+                        ReloadButton(browser)
+                        BookmarkButton(browser, bookmarked)
+                        BarButton("⋮", desc = "Menü") { browser.panelOpen = !browser.panelOpen }
+                    }
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BarButton("←", browser.canGoBack) { browser.sheet = 0; browser.goBack() }
-                    BarButton("→", browser.canGoForward) { browser.sheet = 0; browser.goForward() }
-                    BarButton(if (browser.progress < 100) "✕" else "⟳") { browser.reloadOrStop() }
-                    BarButton(if (bookmarked) "★" else "☆") { browser.toggleBookmark() }
-                    BarButton("⋮") { browser.panelOpen = !browser.panelOpen }
+                    BarButton("←", browser.canGoBack, desc = "Seite zurück") { browser.sheet = 0; browser.goBack() }
+                    BarButton("→", browser.canGoForward, desc = "Seite vor") { browser.sheet = 0; browser.goForward() }
+                    ReloadButton(browser)
+                    BookmarkButton(browser, bookmarked)
+                    BarButton("⋮", desc = "Menü") { browser.panelOpen = !browser.panelOpen }
                 }
             }
 
@@ -153,17 +252,17 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BarButton("Tabs ${browser.tabs.size}") { browser.openTabOverview() }
-                BarButton("Suchen") {
+                BarButton("Tabs ${browser.tabs.size}", desc = "Tab-Übersicht, ${browser.tabs.size} offen") { browser.openTabOverview() }
+                BarButton("Auf Seite suchen") {
                     browser.sheet = 0
                     if (browser.findOpen) browser.closeFind() else browser.findOpen = true
                 }
                 BarButton("Lesezeichen") { browser.sheet = if (browser.sheet == 1) 0 else 1 }
                 BarButton("Verlauf") { browser.sheet = if (browser.sheet == 2) 0 else 2 }
                 BarButton(if (browser.site.desktop) "Desktop ✓" else "Desktop", browser.host.isNotBlank()) { browser.toggleDesktop() }
-                BarButton("A−") { browser.zoomStep(false) }
-                BarButton("${browser.zoom}%") { browser.resetZoom() }
-                BarButton("A+") { browser.zoomStep(true) }
+                BarButton("A−", desc = "Text verkleinern") { browser.zoomStep(false) }
+                BarButton("${browser.zoom} %", desc = "Textgröße ${browser.zoom} Prozent, zurücksetzen") { browser.resetZoom() }
+                BarButton("A+", desc = "Text vergrößern") { browser.zoomStep(true) }
             }
 
             if (tabBar) {
@@ -220,10 +319,16 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                     value = field,
                     onValueChange = { field = it; typing = true },
                     singleLine = true,
-                    placeholder = { Text("Adresse oder Suche") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { typing = false; browser.sheet = 0; browser.load(field) }),
+                    label = { Text("Adresse oder Suche") },
+                    keyboardOptions = addressOptions,
+                    keyboardActions = KeyboardActions(onGo = { go(field) }),
+                    trailingIcon = if (editing && field.isNotEmpty()) {
+                        { BarButton("✕", desc = "Eingabe leeren") { field = ""; typing = true } }
+                    } else {
+                        null
+                    },
                     modifier = Modifier
+                        .onFocusChanged { editing = it.isFocused }
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp),
                 )
@@ -237,7 +342,7 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                                 Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .clickable { typing = false; browser.sheet = 0; browser.load(e.url) }
+                                    .clickable { go(e.url) }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.Center,
                             ) {
@@ -262,18 +367,13 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                         browser.find(it)
                     }
                     if (compact) {
-                        BasicTextField(
+                        BarTextField(
                             value = browser.findText,
                             onValueChange = onChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            placeholder = "Auf der Seite suchen",
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { browser.findNext(true) }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f),
                         )
                     } else {
                         OutlinedTextField(
@@ -287,13 +387,13 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                         )
                     }
                     Text(
-                        if (browser.findTotal > 0) "${browser.findActive + 1}/${browser.findTotal}" else "0",
+                        if (browser.findTotal > 0) "${browser.findActive + 1}/${browser.findTotal}" else if (browser.findText.isEmpty()) "" else "0 Treffer",
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    BarButton("↑") { browser.findNext(false) }
-                    BarButton("↓") { browser.findNext(true) }
-                    BarButton("✕") { browser.closeFind() }
+                    BarButton("↑", browser.findTotal > 0, desc = "Voriger Treffer") { browser.findNext(false) }
+                    BarButton("↓", browser.findTotal > 0, desc = "Nächster Treffer") { browser.findNext(true) }
+                    BarButton("✕", desc = "Suche schließen") { browser.closeFind() }
                 }
             }
         }
@@ -307,14 +407,15 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
         val pending = browser.pendingSession
         if (pending != null && sheet == 0) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), tonalElevation = 3.dp, shape = RoundedCornerShape(8.dp)) {
-                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
                     Text(
                         "Letzte Sitzung mit ${pending.size} ${if (pending.size == 1) "Tab" else "Tabs"} wiederherstellen?",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    TextButton(onClick = { browser.restoreSession() }) { Text("Öffnen") }
-                    TextButton(onClick = { browser.dismissSession() }) { Text("Verwerfen") }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { browser.dismissSession() }) { Text("Verwerfen") }
+                        TextButton(onClick = { browser.restoreSession() }) { Text("Wiederherstellen") }
+                    }
                 }
             }
         }
@@ -338,10 +439,14 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                     }
                     browser.linkTarget?.let { LinkMenu(browser, it) }
                     if (browser.fullscreen) {
-                        TextButton(
-                            onClick = { browser.fullscreen = false; browser.showBars() },
-                            modifier = Modifier.align(Alignment.TopEnd),
-                        ) { Text("▾") }
+                        // Eigener Hintergrund, damit der Knopf auf jeder Seite zu erkennen ist.
+                        Surface(
+                            Modifier.align(Alignment.TopEnd).padding(4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        ) {
+                            BarButton("▾", desc = "Vollbild beenden") { browser.fullscreen = false; browser.showBars() }
+                        }
                     }
                 }
                 1 -> EntrySheet("Lesezeichen", true, browser) { browser.sheet = 0 }
@@ -358,7 +463,8 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                         .fillMaxWidth()
                         .height(14.dp)
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                        .pointerInput(Unit) { detectTapGestures { browser.showBars() } }
+                        .semantics { contentDescription = "Leisten einblenden" }
+                        .clickable { browser.showBars() }
                         .pointerInput(Unit) { detectVerticalDragGestures { _, _ -> browser.showBars() } },
                 )
             }
@@ -374,70 +480,111 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun ReloadButton(browser: BrowserController) {
+    val loading = browser.progress < 100
+    BarButton(if (loading) "✕" else "⟳", desc = if (loading) "Laden abbrechen" else "Neu laden") { browser.reloadOrStop() }
+}
+
+@Composable
+private fun BookmarkButton(browser: BrowserController, bookmarked: Boolean) {
+    BarButton(
+        if (bookmarked) "★" else "☆",
+        desc = if (bookmarked) "Lesezeichen entfernen" else "Lesezeichen setzen",
+    ) { browser.toggleBookmark() }
+}
+
+/** Menü (⋮): scrollt bei wenig Platz und ist nach Seite, Browser und Seiteneinstellungen gegliedert. */
+@Composable
 private fun SettingsPanel(browser: BrowserController, modifier: Modifier) {
     val panelCtx = LocalContext.current
+    val hasPage = browser.host.isNotBlank()
+    // Jede Aktion schließt das Menü, damit ihr Ergebnis zu sehen ist.
+    fun act(action: () -> Unit) { browser.panelOpen = false; action() }
     Surface(modifier.fillMaxWidth(), tonalElevation = 6.dp, shadowElevation = 6.dp) {
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            Text(
-                if (browser.host.isBlank()) "Keine Seite geladen" else "Einstellungen für ${browser.host}",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            ToggleRow("Werbeblocker (${browser.blockedCount} blockiert)", browser.site.adblock) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (hasPage) browser.host else "Keine Seite geöffnet",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                TextButton(onClick = { browser.panelOpen = false }) { Text("Schließen") }
+            }
+            PanelGroup("Diese Seite") {
+                PanelButton("Teilen", hasPage) { act { browser.shareCurrent() } }
+                PanelButton("Adresse kopieren", hasPage) { act { browser.copyText(browser.currentUrl) } }
+                PanelButton("Auf Seite suchen", hasPage) { act { browser.sheet = 0; browser.findOpen = true } }
+                PanelButton("Übersetzen", hasPage) { act { browser.translate() } }
+                PanelButton("Herunterladen", hasPage) { act { browser.downloadCurrent() } }
+                PanelButton("Medien (${browser.media.size})") { act { browser.sheet = 3 } }
+                PanelButton("Vollbild") { act { browser.fullscreen = true } }
+            }
+            PanelGroup("Browser") {
+                PanelButton("Lesezeichen") { act { browser.sheet = 1 } }
+                PanelButton("Verlauf") { act { browser.sheet = 2 } }
+                PanelButton("Downloads") {
+                    act {
+                        panelCtx.startActivity(
+                            android.content.Intent(panelCtx, DownloadsActivity::class.java)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
+                PanelButton("Browser-Einstellungen") { act { SettingsJump.open(panelCtx, SettingsSection.BROWSER, "darstellung") } }
+            }
+            PanelTitle(if (hasPage) "Einstellungen nur für ${browser.host}" else "Einstellungen für die Seite")
+            ToggleRow("Werbeblocker (${browser.blockedCount} blockiert)", browser.site.adblock, enabled = hasPage) {
                 browser.updateSite(browser.site.copy(adblock = it))
             }
-            ToggleRow("JavaScript", browser.site.javascript) {
+            ToggleRow("JavaScript (die meisten Seiten brauchen es)", browser.site.javascript, enabled = hasPage) {
                 browser.updateSite(browser.site.copy(javascript = it))
             }
-            ToggleRow("Desktop-Ansicht", browser.site.desktop) {
+            ToggleRow("Desktop-Ansicht", browser.site.desktop, enabled = hasPage) {
                 browser.updateSite(browser.site.copy(desktop = it))
             }
-            ToggleRow("Dunkle Ansicht", browser.site.dark) {
+            ToggleRow("Dunkle Ansicht", browser.site.dark, enabled = hasPage) {
                 browser.updateSite(browser.site.copy(dark = it))
             }
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = { browser.translate() }) { Text("Übersetzen") }
-                OutlinedButton(onClick = { browser.downloadCurrent() }) { Text("Herunterladen") }
-                OutlinedButton(onClick = { browser.resetSite() }) { Text("Zurücksetzen") }
-            }
-            Row(
-                Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = { browser.findOpen = true; browser.panelOpen = false }) { Text("Suchen") }
-                OutlinedButton(onClick = { browser.sheet = 1; browser.panelOpen = false }) { Text("Lesezeichen") }
-                OutlinedButton(onClick = { browser.sheet = 2; browser.panelOpen = false }) { Text("Verlauf") }
-                OutlinedButton(onClick = { browser.sheet = 3; browser.panelOpen = false }) { Text("Medien (${browser.media.size})") }
-            }
-            Row(
-                Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = { browser.copyText(browser.currentUrl) }) { Text("Adresse kopieren") }
-                OutlinedButton(onClick = { browser.shareCurrent() }) { Text("Teilen") }
-                OutlinedButton(onClick = { browser.fullscreen = true; browser.panelOpen = false }) { Text("Vollbild") }
-                OutlinedButton(onClick = { browser.clearDialogOpen = true; browser.panelOpen = false }) { Text("Browserdaten löschen") }
-                OutlinedButton(onClick = {
-                    browser.panelOpen = false
-                    panelCtx.startActivity(
-                        android.content.Intent(panelCtx, DownloadsActivity::class.java)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }) { Text("Downloads") }
-                SettingsJumpButton(SettingsSection.BROWSER, "darstellung")
-            }
+            PanelButton("Auf Standard zurücksetzen", hasPage) { browser.resetSite() }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            // Abgesetzt von den harmlosen Aktionen.
+            PanelButton("Browserdaten löschen") { act { browser.clearDialogOpen = true } }
         }
     }
+}
+
+@Composable
+private fun PanelTitle(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).semantics { heading() },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PanelGroup(title: String, content: @Composable () -> Unit) {
+    PanelTitle(title)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+}
+
+@Composable
+private fun PanelButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp),
+    ) { Text(label) }
 }
 
 @Composable
@@ -486,8 +633,9 @@ private fun TabCloseButton(tabName: String, onClose: () -> Unit) {
 }
 
 /** Eigener Dialog innerhalb der Oberfläche (ein echtes Dialogfenster wäre im Overlay unsicher). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InlineDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun InlineDialog(onDismiss: () -> Unit, buttons: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
@@ -496,13 +644,26 @@ private fun InlineDialog(onDismiss: () -> Unit, content: @Composable ColumnScope
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            Modifier.padding(24.dp).fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+            Modifier.padding(16.dp).widthIn(max = 480.dp).fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 6.dp,
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            Column(Modifier.padding(16.dp)) {
+                // Langer Inhalt scrollt, die Knöpfe bleiben immer sichtbar.
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    content = content,
+                )
+                FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) { buttons() }
+            }
         }
     }
+}
+
+@Composable
+private fun DialogTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
 }
 
 /** Dialoge: Browserdaten löschen, JS-Meldungen und Berechtigungsfragen der Seite. */
@@ -513,49 +674,59 @@ private fun BrowserDialogs(browser: BrowserController) {
     when {
         js != null -> {
             var text by remember(js) { mutableStateOf(js.defaultValue) }
-            val who = js.url.substringAfter("://").substringBefore('/').ifBlank { "Seite" }
-            InlineDialog(onDismiss = { browser.answerJsDialog(js.type == BrowserJsDialog.ALERT, null) }) {
-                Text("Meldung von $who", style = MaterialTheme.typography.titleSmall)
-                Text(js.message, style = MaterialTheme.typography.bodyMedium)
-                if (js.type == BrowserJsDialog.PROMPT) {
-                    OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            InlineDialog(
+                onDismiss = { browser.answerJsDialog(js.type == BrowserJsDialog.ALERT, null) },
+                buttons = {
                     if (js.type != BrowserJsDialog.ALERT) {
                         TextButton(onClick = { browser.answerJsDialog(false, null) }) { Text("Abbrechen") }
                     }
                     TextButton(onClick = { browser.answerJsDialog(true, if (js.type == BrowserJsDialog.PROMPT) text else null) }) { Text("OK") }
-                }
-            }
-        }
-        perm != null -> InlineDialog(onDismiss = { browser.answerPermission(false) }) {
-            Text("Zugriff erlauben?", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "${perm.origin.ifBlank { "Die Seite" }} möchte zugreifen auf: ${perm.what.joinToString(", ")}",
-                style = MaterialTheme.typography.bodyMedium,
+                },
+                content = {
+                    DialogTitle("Meldung von: ${BrowserTexts.siteName(js.url)}")
+                    Text(js.message, style = MaterialTheme.typography.bodyMedium)
+                    if (js.type == BrowserJsDialog.PROMPT) {
+                        OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                },
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        }
+        perm != null -> InlineDialog(
+            onDismiss = { browser.answerPermission(false) },
+            buttons = {
                 TextButton(onClick = { browser.answerPermission(false) }) { Text("Ablehnen") }
                 TextButton(onClick = { browser.answerPermission(true) }) { Text("Erlauben") }
-            }
-        }
+            },
+            content = {
+                DialogTitle("Zugriff erlauben?")
+                Text(BrowserTexts.permissionText(perm.origin, perm.what), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Erlaube das nur, wenn du der Seite vertraust. Android fragt danach eventuell noch einmal nach.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+        )
         browser.clearDialogOpen -> {
             var history by remember { mutableStateOf(false) }
             var cookies by remember { mutableStateOf(false) }
             var cache by remember { mutableStateOf(true) }
             var siteData by remember { mutableStateOf(false) }
             val opts = ClearOptions(history, cookies, cache, siteData)
-            InlineDialog(onDismiss = { browser.clearDialogOpen = false }) {
-                Text("Browserdaten löschen", style = MaterialTheme.typography.titleSmall)
-                CheckRow("Verlauf", history) { history = it }
-                CheckRow("Cookies (meldet dich bei Seiten ab)", cookies) { cookies = it }
-                CheckRow("Cache", cache) { cache = it }
-                CheckRow("Website-Daten (lokaler Speicher, Formulardaten)", siteData) { siteData = it }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            InlineDialog(
+                onDismiss = { browser.clearDialogOpen = false },
+                buttons = {
                     TextButton(onClick = { browser.clearDialogOpen = false }) { Text("Abbrechen") }
                     TextButton(enabled = opts.any, onClick = { browser.clearBrowserData(opts) }) { Text("Löschen") }
-                }
-            }
+                },
+                content = {
+                    DialogTitle("Browserdaten löschen")
+                    Text("Das lässt sich nicht rückgängig machen. Lesezeichen bleiben erhalten.", style = MaterialTheme.typography.bodyMedium)
+                    CheckRow("Gesamter Verlauf", history) { history = it }
+                    CheckRow("Cookies (meldet dich bei Seiten ab)", cookies) { cookies = it }
+                    CheckRow("Zwischengespeicherte Bilder und Dateien", cache) { cache = it }
+                    CheckRow("Von Seiten gespeicherte Daten und Formulareingaben", siteData) { siteData = it }
+                },
+            )
         }
     }
 }
@@ -566,7 +737,7 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable { onChange(!checked) },
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = null)
@@ -579,8 +750,11 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
     var filter by remember { mutableStateOf("") }
     var folder by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<BrowserEntry?>(null) }
+    var deleting by remember { mutableStateOf<BrowserEntry?>(null) }
     val version = BrowserStore.version
     val folders = remember(version) { if (bookmarks) BrowserStore.bookmarkFolders() else emptyList() }
+    // Der gewählte Ordner kann durch Löschen oder Umbenennen verschwinden: dann wieder alle zeigen.
+    LaunchedEffect(folders) { if (folder != null && folder !in folders) folder = null }
     val entries = remember(version, filter, folder) {
         val all = if (bookmarks) BrowserStore.bookmarks(filter) else BrowserStore.history(filter, 300)
         val f = folder
@@ -593,7 +767,7 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
             .padding(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
             TextButton(onClick = onBack) { Text("Zurück") }
         }
         if (bookmarks) {
@@ -625,7 +799,11 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
         )
         if (entries.isEmpty()) {
             Text(
-                if (filter.isBlank()) "Noch nichts vorhanden." else "Nichts gefunden.",
+                when {
+                    filter.isNotBlank() -> "Nichts gefunden. Versuche ein kürzeres Suchwort."
+                    bookmarks -> "Noch keine Lesezeichen. Öffne eine Seite und tippe oben auf ☆."
+                    else -> "Noch kein Verlauf. Besuchte Seiten erscheinen hier."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -664,7 +842,7 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
                         ) { Text("✎") }
                     }
                     TextButton(
-                        onClick = { if (bookmarks) BrowserStore.removeBookmark(e.url) else BrowserStore.deleteHistory(e.id) },
+                        onClick = { if (bookmarks) deleting = e else BrowserStore.deleteHistory(e.id) },
                         modifier = Modifier.semantics { contentDescription = "Löschen: ${e.title.ifBlank { e.url }}" },
                     ) { Text("✕") }
                 }
@@ -676,19 +854,36 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
     if (edit != null) {
         var newTitle by remember(edit) { mutableStateOf(edit.title) }
         var newFolder by remember(edit) { mutableStateOf(edit.folder) }
-        InlineDialog(onDismiss = { editing = null }) {
-            Text("Lesezeichen bearbeiten", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = newFolder, onValueChange = { newFolder = it }, singleLine = true, label = { Text("Ordner (leer = keiner)") }, modifier = Modifier.fillMaxWidth())
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        InlineDialog(
+            onDismiss = { editing = null },
+            buttons = {
                 TextButton(onClick = { editing = null }) { Text("Abbrechen") }
                 TextButton(onClick = {
                     BrowserStore.renameBookmark(edit.id, newTitle.ifBlank { edit.url })
                     BrowserStore.setBookmarkFolder(edit.id, newFolder)
                     editing = null
                 }) { Text("Speichern") }
-            }
-        }
+            },
+            content = {
+                DialogTitle("Lesezeichen bearbeiten")
+                OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = newFolder, onValueChange = { newFolder = it }, singleLine = true, label = { Text("Ordner (leer = keiner)") }, modifier = Modifier.fillMaxWidth())
+            },
+        )
+    }
+    val del = deleting
+    if (del != null) {
+        InlineDialog(
+            onDismiss = { deleting = null },
+            buttons = {
+                TextButton(onClick = { deleting = null }) { Text("Abbrechen") }
+                TextButton(onClick = { BrowserStore.removeBookmark(del.url); deleting = null }) { Text("Löschen") }
+            },
+            content = {
+                DialogTitle("Lesezeichen löschen?")
+                Text(del.title.ifBlank { del.url }, style = MaterialTheme.typography.bodyMedium)
+            },
+        )
     }
     }
 }
@@ -697,10 +892,13 @@ private fun EntrySheet(title: String, bookmarks: Boolean, browser: BrowserContro
 private fun TabOverview(browser: BrowserController, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Tabs (${browser.tabs.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = { browser.newTab(); onBack() }) { Text("Neuer Tab") }
+            Text("Tabs (${browser.tabs.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
             TextButton(onClick = onBack) { Text("Zurück") }
         }
+        OutlinedButton(
+            onClick = { browser.newTab(); onBack() },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 4.dp),
+        ) { Text("Neuer Tab") }
         LazyColumn(Modifier.fillMaxSize()) {
             items(browser.tabs.size) { i ->
                 val tab = browser.tabs[i]
@@ -711,14 +909,14 @@ private fun TabOverview(browser: BrowserController, onBack: () -> Unit) {
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
                         .background(if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(8.dp))
-                        .semantics { contentDescription = "Tab ${i + 1}: $name" + if (sel) ", aktiv" else "" }
+                        .semantics { contentDescription = "Tab ${i + 1}: $name"; selected = sel }
                         .clickable { browser.select(i); onBack() }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                        Text(BrowserLogic.tabSubtitle(tab.currentUrl), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                        Text((if (sel) "Aktiv · " else "") + BrowserLogic.tabSubtitle(tab.currentUrl), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                     }
                     TabCloseButton(name) { browser.close(i) }
                 }
@@ -728,6 +926,7 @@ private fun TabOverview(browser: BrowserController, onBack: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaSheet(browser: BrowserController, onBack: () -> Unit) {
     val urls = browser.media
@@ -737,7 +936,7 @@ private fun MediaSheet(browser: BrowserController, onBack: () -> Unit) {
             .padding(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Erkannte Medien (${urls.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text("Erkannte Medien (${urls.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
             TextButton(onClick = onBack) { Text("Zurück") }
         }
         if (urls.isEmpty()) {
@@ -749,7 +948,6 @@ private fun MediaSheet(browser: BrowserController, onBack: () -> Unit) {
         }
         LazyColumn(Modifier.fillMaxSize()) {
             items(urls, key = { it }) { url ->
-                val stream = url.contains(".m3u8", ignoreCase = true) || url.contains(".mpd", ignoreCase = true)
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Text(
                         url.substringBefore('?').substringAfterLast('/').ifBlank { url },
@@ -758,11 +956,14 @@ private fun MediaSheet(browser: BrowserController, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { browser.playMedia(url) }) { Text("Abspielen") }
                         val dash = url.contains(".mpd", ignoreCase = true)
-                        if (!dash) OutlinedButton(onClick = { browser.downloadUrl(url) }) { Text(if (stream) "Stream laden" else "Laden") }
-                        OutlinedButton(onClick = { browser.copyText(url) }) { Text("Adresse") }
+                        if (!dash) OutlinedButton(onClick = { browser.downloadUrl(url) }) { Text("Herunterladen") }
+                        OutlinedButton(onClick = { browser.copyText(url) }) { Text("Adresse kopieren") }
+                    }
+                    if (url.contains(".mpd", ignoreCase = true)) {
+                        Text("Dieser Stream lässt sich nur abspielen, nicht herunterladen.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 HorizontalDivider()

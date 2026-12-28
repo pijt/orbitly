@@ -11,6 +11,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,24 +31,30 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +153,9 @@ object FmSelection {
 
 data class FmCrumb(val label: String, val path: String)
 
+/** Was der Listenbereich zeigt: Laden, Fehler, leerer Ordner, nur versteckte Einträge oder die Einträge. */
+enum class FmListState { LOADING, ERROR, EMPTY, ONLY_HIDDEN, CONTENT }
+
 object FmLogic {
     private val ARCHIVE_EXTENSIONS = setOf("zip", "tar", "gz", "tgz")
 
@@ -227,6 +241,28 @@ object FmLogic {
 
     /** Sortierwert Auflösung: Pixelzahl (Breite x Höhe). */
     fun pixels(width: Int, height: Int): Long = width.toLong() * height.toLong()
+
+    /** Zustand des Listenbereichs. [loaded]: der aktuelle Ordner wurde schon gelesen; [total]/[hidden]: Einträge insgesamt/versteckt. */
+    fun listState(loaded: Boolean, hasError: Boolean, total: Int, hidden: Int, showHidden: Boolean): FmListState = when {
+        !loaded -> FmListState.LOADING
+        hasError -> FmListState.ERROR
+        total == 0 -> FmListState.EMPTY
+        !showHidden && hidden >= total -> FmListState.ONLY_HIDDEN
+        else -> FmListState.CONTENT
+    }
+
+    /** "1 versteckter Eintrag ausgeblendet" / "n versteckte Einträge ausgeblendet". */
+    fun hiddenText(n: Int): String =
+        if (n == 1) "1 versteckter Eintrag ausgeblendet" else "$n versteckte Einträge ausgeblendet"
+
+    /** Beschriftung eines Reiters: Name des Datenträgers an seiner Wurzel (nicht "0"), sonst der Ordnername. */
+    fun tabTitle(tab: FmTab, volumes: List<StorageRoot>): String {
+        val p = StorageLogic.normalize(tab.path)
+        val name = p.substringAfterLast('/').ifEmpty { "/" }
+        if (tab.netId != null) return if (name == "/") "Netzwerk" else "Netzwerk: $name"
+        val label = volumes.firstOrNull { StorageLogic.normalize(it.path) == p }?.label ?: name
+        return if (tab.shizuku) "Shizuku: $label" else label
+    }
 
     /** "m:ss" bzw. "h:mm:ss". */
     fun formatDuration(ms: Long): String {
@@ -391,8 +427,12 @@ class FmItemActions(
     val onOpenWith: ((FileItem) -> Unit)? = null,
     /** "Teilen" (nur Dateien) */
     val onShare: ((List<FileItem>) -> Unit)? = null,
-    /** "Lesezeichen" (nur Ordner) */
+    /** Lesezeichen setzen bzw. entfernen (nur Ordner) */
     val onBookmark: ((FileItem) -> Unit)? = null,
+    /** Hat der Ordner schon ein Lesezeichen? Bestimmt den Text der Menüzeile. */
+    val isBookmarked: (FileItem) -> Boolean = { false },
+    /** Lässt sich die Datei im Medien-Editor öffnen? Sonst entfällt „Komprimieren / Schneiden“. */
+    val canEdit: (FileItem) -> Boolean = { true },
     /** "Pfad kopieren"; null = Pfad direkt in die Zwischenablage legen */
     val onCopyPath: ((FileItem) -> Unit)? = null,
     /** "Als privat markieren" / "Nicht mehr privat" (nur Ordner, nur im Privat-Modus) */
@@ -407,33 +447,34 @@ internal fun copyPathToClipboard(context: Context, path: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FmTabBar(tabs: List<FmTab>, current: Int, onSelect: (Int) -> Unit, onClose: (Int) -> Unit, onNew: () -> Unit) {
+fun FmTabBar(tabs: List<FmTab>, current: Int, onSelect: (Int) -> Unit, onClose: (Int) -> Unit, onNew: () -> Unit, volumes: List<StorageRoot> = emptyList()) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         tabs.forEachIndexed { i, tab ->
-            val title = (if (tab.shizuku) "Shizuku: " else "") +
-                (tab.path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" })
+            val title = FmLogic.tabTitle(tab, volumes)
             FilterChip(
                 selected = i == current,
                 onClick = { onSelect(i) },
-                label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = if (tabs.size > 1) {
-                    {
-                        Text(
-                            "✕",
-                            modifier = Modifier
-                                .combinedClickable(onClick = { onClose(i) })
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                                .semantics { contentDescription = "Reiter schließen: $title"; role = Role.Button },
-                        )
-                    }
-                } else {
-                    null
-                },
-                modifier = Modifier.padding(end = 6.dp),
+                label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
             )
+            // Eigene 48-dp-Fläche neben dem Reiter: im Reiter selbst traf man leicht daneben
+            if (tabs.size > 1) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(role = Role.Button) { onClose(i) }
+                        .semantics { contentDescription = "Reiter schließen: $title" },
+                    contentAlignment = Alignment.Center,
+                ) { Text("✕") }
+            }
         }
-        TextButton(onClick = onNew, modifier = Modifier.semantics { contentDescription = "Neuer Reiter" }.then(TapHeight)) { Text("+") }
+        FmNewTabButton(onNew)
     }
+}
+
+/** Knopf „+“ (neuer Reiter): in der Reiterleiste, bei nur einem Reiter in der Titelzeile. */
+@Composable
+fun FmNewTabButton(onNew: () -> Unit) {
+    TextButton(onClick = onNew, modifier = Modifier.semantics { contentDescription = "Neuer Reiter" }.then(TapHeight)) { Text("+") }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -473,47 +514,53 @@ fun FmSortBar(
 ) {
     var open by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val chainOn = FmSortChain.isActive(chain)
+    val sortDesc = if (chainOn) "Mehrstufig sortiert, ändern" else "Sortiert nach ${sort.key.label}, ${if (sort.ascending) "aufsteigend" else "absteigend"}, ändern"
+    // Scrollbar: bei großer Schrift oder langer Sortierkette passen die Knöpfe nicht nebeneinander
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         Box {
-            TextButton(onClick = { open = true }, modifier = TapHeight) {
+            TextButton(onClick = { open = true }, modifier = TapHeight.semantics { contentDescription = sortDesc }) {
                 Text(
-                    if (FmSortChain.isActive(chain)) "Sortieren: ${FmSortChain.label(chain)}"
+                    if (chainOn) "Sortieren: ${FmSortChain.label(chain)}"
                     else "Sortieren: ${sort.key.label} ${if (sort.ascending) "↑" else "↓"}",
                 )
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 FmSortKey.values().filter { !FmSortExt.isExtended(it) }.forEach { k ->
                     DropdownMenuItem(
-                        text = { Text(k.label + if (k == sort.key) "  ✓" else "") },
+                        text = { Text(k.label + if (!chainOn && k == sort.key) "  ✓" else "") },
                         onClick = { open = false; onSort(sort.copy(key = k)) },
                     )
                 }
                 HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text("Erweiterte Sortierung" + if (FmSortExt.isExtended(sort.key)) "  ✓" else "") },
+                    text = { Text("Erweiterte Sortierung …" + if (!chainOn && FmSortExt.isExtended(sort.key)) "  ✓" else "") },
                     onClick = { open = false; advanced = true },
                 )
                 DropdownMenuItem(
-                    text = { Text("Mehrstufige Sortierung …" + if (FmSortChain.isActive(chain)) "  ✓" else "") },
+                    text = { Text("Mehrstufige Sortierung …" + if (chainOn) "  ✓" else "") },
                     onClick = { open = false; onChain() },
                 )
                 HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text(if (sort.ascending) "Absteigend" else "Aufsteigend") },
-                    onClick = { open = false; onSort(sort.copy(ascending = !sort.ascending)) },
-                )
+                // Beide Richtungen mit Haken: ein einzelner Eintrag „Absteigend“ ließ offen, ob er Zustand oder Aktion ist
+                listOf(true to "Aufsteigend", false to "Absteigend").forEach { (asc, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label + if (!chainOn && asc == sort.ascending) "  ✓" else "") },
+                        onClick = { open = false; if (chainOn || asc != sort.ascending) onSort(sort.copy(ascending = asc)) },
+                    )
+                }
             }
             DropdownMenu(expanded = advanced, onDismissRequest = { advanced = false }) {
                 FmSortExt.ADVANCED.forEach { k ->
                     DropdownMenuItem(
-                        text = { Text(k.label + if (k == sort.key) "  ✓" else "") },
+                        text = { Text(k.label + if (!chainOn && k == sort.key) "  ✓" else "") },
                         // Ähnlichkeit: höchster Wert zuerst (absteigend)
                         onClick = { advanced = false; onSort(FmSort(k, ascending = k != FmSortKey.SIMILARITY)) },
                     )
                 }
             }
         }
-        TextButton(onClick = { onGrid(!grid) }, modifier = TapHeight) { Text(if (grid) "Liste" else "Raster") }
+        TextButton(onClick = { onGrid(!grid) }, modifier = TapHeight.semantics { contentDescription = if (grid) "Als Liste anzeigen" else "Als Raster anzeigen" }) { Text(if (grid) "Liste" else "Raster") }
         SettingsJumpButton(SettingsSection.FILES)
         val context = LocalContext.current
         var infoOpen by remember { mutableStateOf(false) }
@@ -549,9 +596,11 @@ private val TapHeight = Modifier.defaultMinSize(minHeight = 48.dp)
 class FmMoreAction(val label: String, val onClick: () -> Unit)
 
 /**
- * Kontextleiste bei aktiver Mehrfachauswahl: häufige Aktionen (Kopieren, Ausschneiden, Löschen) direkt,
- * seltenere im Menü "Mehr" ([more] plus Umkehren, Bereich, Umbenennen, ZIP).
+ * Kontextleiste bei aktiver Mehrfachauswahl. Obere Zeile immer sichtbar: Anzahl, Alle/Keine, Mehr, Abbrechen
+ * (bricht bei großer Schrift um). Untere Zeile scrollbar: Kopieren, Ausschneiden, abgesetzt Löschen, dann [direct].
+ * Seltenere Aktionen stehen im Menü "Mehr" ([more] plus Umkehren, Bereich, Umbenennen, ZIP).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FmSelectionBar(
     count: Int,
@@ -570,28 +619,64 @@ fun FmSelectionBar(
     onRange: (() -> Unit)? = null,
     /** Weitere Einträge für das Menü "Mehr" */
     more: List<FmMoreAction> = emptyList(),
+    /** Weitere Knöpfe der unteren Zeile (z. B. „Verschieben nach…“) */
+    direct: List<FmMoreAction> = emptyList(),
 ) {
     var moreOpen by remember { mutableStateOf(false) }
-    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        Text("$count gewählt", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(end = 8.dp))
-        TextButton(onClick = if (count < total) onAll else onNone, modifier = TapHeight) { Text(if (count < total) "Alle" else "Keine") }
-        if (editable) {
-            TextButton(onClick = onCopy, modifier = TapHeight) { Text("Kopieren") }
-            TextButton(onClick = onCut, modifier = TapHeight) { Text("Ausschneiden") }
-        }
-        TextButton(onClick = onDelete, modifier = TapHeight) { Text("Löschen") }
-        Box {
-            TextButton(onClick = { moreOpen = true }, modifier = TapHeight) { Text("Mehr") }
-            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                if (onInvert != null) DropdownMenuItem(text = { Text("Auswahl umkehren") }, onClick = { moreOpen = false; onInvert() })
-                if (onRange != null && count >= 2) DropdownMenuItem(text = { Text("Bereich auswählen") }, onClick = { moreOpen = false; onRange() })
-                if (onRename != null) DropdownMenuItem(text = { Text("Umbenennen") }, onClick = { moreOpen = false; onRename() })
-                if (onZip != null) DropdownMenuItem(text = { Text("Als ZIP packen") }, onClick = { moreOpen = false; onZip() })
-                if (more.isNotEmpty()) HorizontalDivider()
-                more.forEach { m -> DropdownMenuItem(text = { Text(m.label) }, onClick = { moreOpen = false; m.onClick() }) }
+    val any = count > 0
+    Column(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                "$count ausgewählt",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = if (count < total) onAll else onNone,
+                    modifier = TapHeight.semantics { contentDescription = if (count < total) "Alle auswählen" else "Auswahl aufheben" },
+                ) { Text(if (count < total) "Alle" else "Keine") }
+                Box {
+                    TextButton(onClick = { moreOpen = true }, enabled = any, modifier = TapHeight) { Text("Mehr") }
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        if (onInvert != null) DropdownMenuItem(text = { Text("Auswahl umkehren") }, onClick = { moreOpen = false; onInvert() })
+                        if (onRange != null && count >= 2) DropdownMenuItem(text = { Text("Alles dazwischen auswählen") }, onClick = { moreOpen = false; onRange() })
+                        if (onRename != null) DropdownMenuItem(text = { Text("Umbenennen") }, onClick = { moreOpen = false; onRename() })
+                        if (onZip != null) DropdownMenuItem(text = { Text("Als ZIP packen") }, onClick = { moreOpen = false; onZip() })
+                        if (more.isNotEmpty()) HorizontalDivider()
+                        more.forEach { m -> DropdownMenuItem(text = { Text(m.label) }, onClick = { moreOpen = false; m.onClick() }) }
+                    }
+                }
+                TextButton(onClick = onNone, modifier = TapHeight) { Text("Abbrechen") }
             }
         }
-        TextButton(onClick = onNone, modifier = TapHeight) { Text("Abbrechen") }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (editable) {
+                TextButton(onClick = onCopy, enabled = any, modifier = TapHeight) { Text("Kopieren") }
+                TextButton(onClick = onCut, enabled = any, modifier = TapHeight) { Text("Ausschneiden") }
+            }
+            TextButton(
+                onClick = onDelete,
+                enabled = any,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.padding(horizontal = 16.dp).then(TapHeight),
+            ) { Text("Löschen") }
+            direct.forEach { d -> TextButton(onClick = d.onClick, enabled = any, modifier = TapHeight) { Text(d.label) } }
+        }
+    }
+}
+
+/** Hinweis anstelle der Liste (leer, nur Verstecktes, Fehler): was los ist und was man tun kann. Scrollt bei großer Schrift. */
+@Composable
+fun FmListHint(title: String, text: String?, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: () -> Unit = {}) {
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        if (text != null) Text(text, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        if (actionLabel != null) OutlinedButton(onClick = onAction, modifier = TapHeight) { Text(actionLabel) }
     }
 }
 
@@ -640,6 +725,8 @@ fun FmFileList(
     /** Scroll-Positionen je Ordner merken; null = nicht merken. Zusammen mit [navKey] (Pfad des angezeigten Ordners). */
     navMemory: FileNavScrollMemory? = null,
     navKey: String? = null,
+    /** Hinweise am Ende der Liste (z. B. ausgeblendete Einträge); null = keine. */
+    footer: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val version = FileSettings.version.intValue
@@ -656,6 +743,7 @@ fun FmFileList(
             gridItems(items, key = { it.path }) { item ->
                 FmEntry(item, true, item.path in selected, selected, selecting, actions, onToggle, thumbs, thumbs, fields, extraInfo = extraInfo)
             }
+            if (footer != null) item(key = "fm_footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
         }
     } else {
         val listState = rememberLazyListState()
@@ -713,6 +801,7 @@ fun FmFileList(
                 )
                 HorizontalDivider()
             }
+            if (footer != null) item(key = "fm_footer") { footer() }
         }
     }
 }
@@ -743,6 +832,7 @@ private fun FmEntry(
         label = "fmSelected",
     )
     var menu by remember { mutableStateOf(false) }
+    var menuMore by remember { mutableStateOf(false) }
     val wantDuration = showDuration && FmInfo.DURATION in fields
     val duration by produceState<Long?>(
         initialValue = if (wantDuration && !item.isDir) FileMeta.durationMsCached(item.path) else null,
@@ -768,6 +858,7 @@ private fun FmEntry(
     // Tippen öffnet (bzw. wählt); langes Tippen wählt direkt, bei aktiver Auswahl öffnet es das Kontextmenü.
     val click = Modifier.combinedClickable(
         onClick = { if (selecting) onToggle(item) else actions.onOpen(item) },
+        onLongClickLabel = if (isSelected && !dragSelect) "Menü öffnen" else if (isSelected) null else "Auswählen",
         onLongClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             if (dragSelect) {
@@ -789,7 +880,7 @@ private fun FmEntry(
                 if (thumbs) FileThumb(item, size = 56.dp) else FileTypeIcon(item.name, item.isDir, size = 56.dp)
                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                 if (info.isNotEmpty()) Text(info, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                if (selecting) Checkbox(checked = isSelected, onCheckedChange = { onToggle(item) })
+                if (selecting) Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.padding(6.dp))
             }
         } else {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -797,7 +888,8 @@ private fun FmEntry(
                     click.then(describe).weight(1f).padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (selecting) Checkbox(checked = isSelected, onCheckedChange = { onToggle(item) })
+                    // Die ganze Zeile schaltet um; ein eigener Haken wäre für TalkBack ein zweites, namenloses Element
+                    if (selecting) Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.padding(12.dp))
                     if (thumbs) FileThumb(item, size = 44.dp) else FileTypeIcon(item.name, item.isDir, size = 44.dp)
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
                         Text(
@@ -816,41 +908,51 @@ private fun FmEntry(
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            // Gruppe 1: Auswählen und Öffnen
-            DropdownMenuItem(text = { Text("Auswählen") }, onClick = { menu = false; onToggle(item) })
+            // Kurz halten, damit „Löschen“ ohne Scrollen sichtbar bleibt; Seltenes steht unter „Mehr …“
+            DropdownMenuItem(text = { Text(if (isSelected) "Auswahl aufheben" else "Auswählen") }, onClick = { menu = false; onToggle(item) })
             if (!item.isDir) actions.onOpenWith?.let { f -> DropdownMenuItem(text = { Text("Öffnen mit") }, onClick = { menu = false; f(item) }) }
             if (!item.isDir) actions.onShare?.let { f -> DropdownMenuItem(text = { Text("Teilen") }, onClick = { menu = false; f(listOf(item)) }) }
-            HorizontalDivider()
-            // Gruppe 2: Bearbeiten
-            DropdownMenuItem(text = { Text("Kopieren") }, onClick = { menu = false; actions.onCopy(listOf(item)) })
-            DropdownMenuItem(text = { Text("Ausschneiden") }, onClick = { menu = false; actions.onCut(listOf(item)) })
-            actions.onRename?.let { f -> DropdownMenuItem(text = { Text("Umbenennen") }, onClick = { menu = false; f(item) }) }
-            HorizontalDivider()
-            // Gruppe 3: Archiv, Pfad, Sonstiges
-            actions.onZip?.let { f -> DropdownMenuItem(text = { Text("Als ZIP packen") }, onClick = { menu = false; f(listOf(item)) }) }
             actions.onExtract?.let { f ->
                 if (!item.isDir && FmLogic.isArchive(item.name)) {
                     DropdownMenuItem(text = { Text("Entpacken") }, onClick = { menu = false; f(item) })
                 }
             }
-            actions.onEdit?.let { f -> DropdownMenuItem(text = { Text("Komprimieren / Schneiden") }, onClick = { menu = false; f(item) }) }
-            if (item.isDir) actions.onBookmark?.let { f -> DropdownMenuItem(text = { Text("Lesezeichen") }, onClick = { menu = false; f(item) }) }
-            if (item.isDir) actions.onTogglePrivate?.let { f ->
-                FilePrivateLogic.menuLabel(PrivateMode.active, FilePrivateLogic.isMarked(item.path, PrivateAreas.all()))?.let { label ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; f(item) })
-                }
-            }
-            DropdownMenuItem(
-                text = { Text("Pfad kopieren") },
-                onClick = { menu = false; actions.onCopyPath?.invoke(item) ?: copyPathToClipboard(context, item.path) },
-            )
             actions.onCopyOut?.let { f ->
                 DropdownMenuItem(text = { Text("Nach Download/Orbitly kopieren") }, onClick = { menu = false; f(item) })
             }
-            actions.onProperties?.let { f -> DropdownMenuItem(text = { Text("Eigenschaften") }, onClick = { menu = false; f(item) }) }
+            if (item.isDir) actions.onBookmark?.let { f ->
+                DropdownMenuItem(
+                    text = { Text(FileManagerStateLogic.bookmarkLabel(actions.isBookmarked(item))) },
+                    onClick = { menu = false; f(item) },
+                )
+            }
             HorizontalDivider()
-            // Gruppe 4: Löschen (zuletzt, abgesetzt)
-            DropdownMenuItem(text = { Text("Löschen") }, onClick = { menu = false; actions.onDelete(listOf(item)) })
+            DropdownMenuItem(text = { Text("Kopieren") }, onClick = { menu = false; actions.onCopy(listOf(item)) })
+            DropdownMenuItem(text = { Text("Ausschneiden") }, onClick = { menu = false; actions.onCut(listOf(item)) })
+            actions.onRename?.let { f -> DropdownMenuItem(text = { Text("Umbenennen") }, onClick = { menu = false; f(item) }) }
+            DropdownMenuItem(text = { Text("Mehr …") }, onClick = { menu = false; menuMore = true })
+            HorizontalDivider()
+            // Löschen zuletzt, abgesetzt
+            DropdownMenuItem(
+                text = { Text("Löschen", color = MaterialTheme.colorScheme.error) },
+                onClick = { menu = false; actions.onDelete(listOf(item)) },
+            )
+        }
+        DropdownMenu(expanded = menuMore, onDismissRequest = { menuMore = false }) {
+            actions.onProperties?.let { f -> DropdownMenuItem(text = { Text("Eigenschaften") }, onClick = { menuMore = false; f(item) }) }
+            DropdownMenuItem(
+                text = { Text("Pfad kopieren") },
+                onClick = { menuMore = false; actions.onCopyPath?.invoke(item) ?: copyPathToClipboard(context, item.path) },
+            )
+            actions.onZip?.let { f -> DropdownMenuItem(text = { Text("Als ZIP packen") }, onClick = { menuMore = false; f(listOf(item)) }) }
+            if (actions.canEdit(item)) actions.onEdit?.let { f ->
+                DropdownMenuItem(text = { Text("Komprimieren / Schneiden") }, onClick = { menuMore = false; f(item) })
+            }
+            if (item.isDir) actions.onTogglePrivate?.let { f ->
+                FilePrivateLogic.menuLabel(PrivateMode.active, FilePrivateLogic.isMarked(item.path, PrivateAreas.all()))?.let { label ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { menuMore = false; f(item) })
+                }
+            }
         }
     }
 }
@@ -963,6 +1065,7 @@ fun FmFolderPicker(
 }
 
 /** Dialog "Mehrstufige Sortierung": geordnete Liste von Kriterien mit Richtung, Priorität per Pfeil, Hinzufügen/Entfernen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FmChainDialog(
     initial: List<FmCrit>,
@@ -979,12 +1082,25 @@ fun FmChainDialog(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (chain.isEmpty()) Text("Noch kein Kriterium.", style = MaterialTheme.typography.bodySmall)
                 chain.forEachIndexed { i, c ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${i + 1}. ${c.key.label}", modifier = Modifier.weight(1f))
-                        TextButton(onClick = { chain = FmSortChain.move(chain, i, -1) }, enabled = i > 0) { Text("↑") }
-                        TextButton(onClick = { chain = FmSortChain.move(chain, i, 1) }, enabled = i < chain.lastIndex) { Text("↓") }
-                        TextButton(onClick = { chain = FmSortChain.toggle(chain, i) }) { Text(if (c.ascending) "aufsteigend" else "absteigend") }
-                        TextButton(onClick = { chain = FmSortChain.remove(chain, i) }) { Text("Entfernen") }
+                    // Knöpfe unter dem Namen: nebeneinander blieb für den Namen auf schmalen Displays kein Platz
+                    Text("${i + 1}. ${c.key.label}", modifier = Modifier.padding(top = 8.dp))
+                    FlowRow {
+                        TextButton(
+                            onClick = { chain = FmSortChain.move(chain, i, -1) }, enabled = i > 0,
+                            modifier = Modifier.semantics { contentDescription = "${c.key.label} nach oben" },
+                        ) { Text("↑") }
+                        TextButton(
+                            onClick = { chain = FmSortChain.move(chain, i, 1) }, enabled = i < chain.lastIndex,
+                            modifier = Modifier.semantics { contentDescription = "${c.key.label} nach unten" },
+                        ) { Text("↓") }
+                        TextButton(
+                            onClick = { chain = FmSortChain.toggle(chain, i) },
+                            modifier = Modifier.semantics { contentDescription = "${c.key.label}: ${if (c.ascending) "aufsteigend" else "absteigend"}, Richtung umkehren" },
+                        ) { Text(if (c.ascending) "aufsteigend" else "absteigend") }
+                        TextButton(
+                            onClick = { chain = FmSortChain.remove(chain, i) },
+                            modifier = Modifier.semantics { contentDescription = "${c.key.label} entfernen" },
+                        ) { Text("Entfernen") }
                     }
                 }
                 Box {

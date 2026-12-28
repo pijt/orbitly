@@ -1,5 +1,8 @@
 package app.orbitly
 
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText as hasTextMatcher
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -9,11 +12,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.printToString
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -243,12 +244,12 @@ class Runde11SettingsTest {
 
                 // Dialog "Ordner und Versteckte" aus der Startansicht.
                 val entry = PlayerHomeLogic.Entry.FOLDER_FILTER.label
-                runCatching { rule.onNode(hasScrollAction()).performScrollToNode(androidx.compose.ui.test.hasText(entry)) }
+                // Die Seite selbst ansprechen: "Zuletzt gespielt" ist eine eigene (waagerechte) Scroll-Liste, hasScrollAction()
+                // allein wäre mehrdeutig. Kein runCatching: Ein Fehler beim Scrollen soll den Test beenden.
+                rule.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasTextMatcher("Orbitly Player")))
+                    .performScrollToNode(hasTextMatcher(entry))
                 rule.waitForIdle()
-                rule.onAllNodesWithText(entry).onFirst().performClick()
-                if (!runCatching { rule.waitUntil(3_000) { hasText("Versteckte Dateien/Ordner zeigen") } }.isSuccess) {
-                    rule.onAllNodesWithText(entry).onFirst().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-                }
+                rule.onAllNodesWithText(entry).onFirst().performScrollTo().performClick()
                 waitFor("Dialog Ordner und Versteckte") { hasText("Versteckte Dateien/Ordner zeigen") }
                 assertTrue(hasText(".nomedia ignorieren"))
                 Thread.sleep(500)

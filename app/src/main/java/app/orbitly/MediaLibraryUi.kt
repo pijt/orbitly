@@ -1,5 +1,19 @@
 package app.orbitly
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import android.Manifest
 import android.content.Context
 import android.net.Uri
@@ -12,7 +26,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -147,13 +160,13 @@ fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
     var denied by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     var pos by remember { mutableStateOf(positions) }
-    var query by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf(MediaKind.ALL) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(MediaKind.ALL) }
     var allEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
-    var openKey by remember { mutableStateOf<String?>(null) }
+    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(MediaSort.decode(libPrefs(ctx).getString("sort", null))) }
-    var view by remember { mutableStateOf(0) } // 0 Ordner, 1 Dateien, 2 Zuletzt
+    var view by rememberSaveable { mutableStateOf(0) } // 0 Ordner, 1 Dateien, 2 Zuletzt
     var recent by remember { mutableStateOf(loadRecent(ctx)) }
     var showUrl by remember { mutableStateOf(false) }
     var showFilter by remember { mutableStateOf(false) }
@@ -232,7 +245,7 @@ fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
             Text(
                 open?.name ?: "Medienbibliothek",
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f).padding(16.dp),
+                modifier = Modifier.weight(1f).padding(16.dp).semantics { heading() },
             )
             if (open == null) AppNavMoreApps(current = null)
         }
@@ -243,44 +256,21 @@ fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
             ) {
                 // Aktive Ansicht mit ● markiert; Trefferfläche mindestens 48 dp hoch.
                 listOf(0 to "Ordner", 1 to "Dateien", 2 to "Zuletzt", 3 to "Ordner durchsuchen").forEach { (v, label) ->
-                    TextButton(onClick = { view = v }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (view == v) "● $label" else label) }
+                    LibraryChoice(label = label, chosen = view == v, onClick = { view = v })
                 }
                 TextButton(onClick = { showUrl = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Netzwerk-Stream") }
                 TextButton(onClick = { showFilter = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner-Filter") }
             }
         }
+        // Vor dem return unten: Die Knöpfe sind auch in „Ordner durchsuchen“ sichtbar.
+        if (showUrl) StreamDialog(ctx, onRecent) { showUrl = false }
+        if (showFilter) MediaFolderFilterDialog(allFolders.map { it.key }, { showFilter = false }) { filterCfg = it }
         if (open == null && view == 3) {
             MediaBrowseScreen { view = 0 }
             return@Column
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            MediaSortKey.values().forEach { k ->
-                val on = sort.key == k
-                TextButton(onClick = { setSort(if (on) sort.copy(ascending = !sort.ascending) else MediaSort(k, true)) }) {
-                    Text(k.label + if (on) (if (sort.ascending) " ↑" else " ↓") else "")
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                query, { query = it }, singleLine = true, label = { Text("Suchen") },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            MediaKind.values().forEach { k ->
-                TextButton(onClick = { kind = k }) { Text(if (kind == k) "● " + k.label else k.label) }
-            }
-        }
-        if (partial) Text(
-            "Nur ausgewählte Medien sind freigegeben. Für die ganze Bibliothek unter App-Einstellungen alle Medien erlauben.",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-        if (showUrl) StreamDialog(ctx, onRecent) { showUrl = false }
-        if (showFilter) MediaFolderFilterDialog(allFolders.map { it.key }, { showFilter = false }) { filterCfg = it }
-        when {
-            !granted -> Column(Modifier.padding(16.dp)) {
+        if (!granted) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp)) {
                 Text("Für die Bibliothek wird der Zugriff auf Videos und Audio benötigt.")
                 if (denied) {
                     Text("Der Zugriff wurde dauerhaft abgelehnt. Bitte in den App-Einstellungen erlauben.")
@@ -289,81 +279,137 @@ fun MediaLibraryScreen(positions: Map<String, Long> = emptyMap()) {
                     TextButton(onClick = { launcher.launch(requestPermissions()) }) { Text("Zugriff erlauben") }
                 }
             }
-            loaded && folders.isEmpty() -> Text(
-                if (query.isNotBlank() || kind != MediaKind.values().first()) {
-                    "Keine Medien gefunden. Ändere den Suchbegriff oder die Auswahl oben."
-                } else {
-                    "Keine Medien gefunden. Prüfe unter „Ordner-Filter“, ob Ordner ausgeschlossen sind, oder nutze „Ordner durchsuchen“."
-                },
-                Modifier.padding(16.dp),
-            )
-            open == null && view == 1 -> ItemList(ctx, allFolders, MediaLibrary.flatten(folders, sort), false, onRecent) { }
-            open == null && view == 2 -> ItemList(ctx, allFolders, MediaLibrary.recentItems(folders, recent), false, onRecent) { }
-            open == null -> FolderList(folders, { f -> playFolder(ctx, f, onRecent) }) { openKey = it.key }
-            else -> {
-                TextButton(onClick = { playFolder(ctx, open, onRecent) }) { Text("Ordner abspielen") }
-                ItemList(ctx, allFolders, open.items, true, onRecent) { openKey = null }
+            return@Column
+        }
+        // Eigene Scrollposition je Ansicht und Ordner. Die Bedienzeilen scrollen mit, damit im Querformat Platz für die Liste bleibt.
+        val listState = rememberSaveable(view, open?.key, saver = LazyListState.Saver) { LazyListState() }
+        val shownItems = remember(open, view, allFolders, folders, sort, recent) {
+            when {
+                open != null -> open.items
+                view == 1 -> MediaLibrary.flatten(folders, sort)
+                view == 2 -> MediaLibrary.recentItems(folders, recent)
+                else -> emptyList()
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+            item(key = "bedienung") {
+                Column {
+                    if (open != null) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                        TextButton(onClick = { openKey = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Zurück") }
+                        TextButton(onClick = { playFolder(ctx, open, onRecent) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner abspielen") }
+                    }
+                    LibraryControls(
+                        sort = sort, onSort = setSort,
+                        query = query, onQuery = { query = it },
+                        kind = kind, onKind = { kind = it },
+                    )
+                    if (partial) Text(
+                        "Nur ausgewählte Medien sind freigegeben. Für die ganze Bibliothek unter App-Einstellungen alle Medien erlauben.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    val filtered = query.isNotBlank() || kind != MediaKind.ALL
+                    val hint = when {
+                        !loaded -> "Medien werden geladen …"
+                        folders.isEmpty() && filtered -> "Keine Medien gefunden. Ändere den Suchbegriff oder die Auswahl oben."
+                        folders.isEmpty() -> "Keine Medien gefunden. Prüfe unter „Ordner-Filter“, ob Ordner ausgeschlossen sind, oder nutze „Ordner durchsuchen“."
+                        open == null && view == 2 && shownItems.isEmpty() && filtered -> "Nichts davon wurde zuletzt gespielt. Ändere den Suchbegriff oder die Auswahl oben."
+                        open == null && view == 2 && shownItems.isEmpty() -> "Hier ist noch nichts. Gespielte Dateien erscheinen unter „Zuletzt“."
+                        else -> null
+                    }
+                    if (hint != null) Text(hint, Modifier.padding(16.dp))
+                    if (shownItems.isNotEmpty()) Text(
+                        "Antippen spielt ab, lange tippen öffnet mit einer anderen App.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (open == null && view == 0) {
+                items(folders, key = { "o:" + it.key }) { f ->
+                    MediaFolderRow(
+                        name = f.name,
+                        detail = if (f.items.size == 1) "1 Medium" else "${f.items.size} Medien",
+                        newLabel = if (f.newCount > 0) "Neu: ${f.newCount}" else null,
+                        onOpen = { openKey = f.key },
+                        onPlay = { playFolder(ctx, f, onRecent) },
+                    )
+                    HorizontalDivider()
+                }
+            } else {
+                items(shownItems, key = { "m:" + it.entry.uri }) { item ->
+                    LibraryItemRow(ctx, item) { playEntry(ctx, allFolders, item.entry, onRecent) }
+                    HorizontalDivider()
+                }
             }
         }
     }
 }
 
+/** Knopf einer Auswahlreihe: sichtbar mit ● markiert, für TalkBack als „ausgewählt“ gemeldet. */
 @Composable
-private fun FolderList(folders: List<MediaFolder>, onPlay: (MediaFolder) -> Unit, onOpen: (MediaFolder) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(folders, key = { it.key }) { f ->
-            Row(
-                Modifier.fillMaxWidth().clickable { onOpen(f) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+private fun LibraryChoice(label: String, chosen: Boolean, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = chosen; contentDescription = label },
+    ) { Text(if (chosen) "● $label" else label) }
+}
+
+/** Sortieren, Suchen und Medienart. */
+@Composable
+private fun LibraryControls(
+    sort: MediaSort, onSort: (MediaSort) -> Unit,
+    query: String, onQuery: (String) -> Unit,
+    kind: MediaKind, onKind: (MediaKind) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        MediaSortKey.values().forEach { k ->
+            val on = sort.key == k
+            TextButton(
+                onClick = { onSort(if (on) sort.copy(ascending = !sort.ascending) else MediaSort(k, true)) },
+                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                    selected = on
+                    contentDescription = "Sortieren nach " + k.label + if (on) (if (sort.ascending) ", aufsteigend" else ", absteigend") else ""
+                },
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(f.name, style = MaterialTheme.typography.bodyLarge)
-                    Text("${f.items.size} Medien", style = MaterialTheme.typography.bodySmall)
-                }
-                if (f.newCount > 0) Text("Neu: ${f.newCount}", color = MaterialTheme.colorScheme.primary)
-                TextButton(onClick = { onPlay(f) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner abspielen") }
+                Text(k.label + if (on) (if (sort.ascending) " ↑" else " ↓") else "")
             }
-            HorizontalDivider()
         }
+    }
+    OutlinedTextField(
+        query, onQuery, singleLine = true, label = { Text("Suchen") },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    )
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        MediaKind.values().forEach { k -> LibraryChoice(label = k.label, chosen = kind == k, onClick = { onKind(k) }) }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ItemList(ctx: Context, folders: List<MediaFolder>, all: List<MediaItemView>, showBack: Boolean, onRecent: (String) -> Unit, onBack: () -> Unit) {
-    if (showBack) TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text("Zurück") }
-    if (all.isEmpty()) {
-        Text("Hier ist noch nichts. Gespielte Dateien erscheinen unter „Zuletzt“.", Modifier.padding(16.dp))
-    } else Text("Antippen spielt ab, lange tippen öffnet mit einer anderen App.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(all, key = { it.entry.uri }) { item ->
-            Column(
-                Modifier.fillMaxWidth().combinedClickable(
-                    onClick = {
-                        // Playlist = Medien derselben Art im Ordner, Start bei der gewählten Datei.
-                        playEntry(ctx, folders, item.entry, onRecent)
-                    },
-                    // Lange tippen: „Öffnen mit“ (System-Chooser)
-                    onLongClick = {
-                        OpenWith.open(ctx, Uri.parse(item.entry.uri), if (item.entry.isVideo) "video/*" else "audio/*", true)
-                    },
-                ).padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    MediaThumb(ctx, item.entry)
-                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                        Text(item.entry.title, maxLines = 2)
-                        val info = MediaLibrary.infoLine(item.entry)
-                        if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text(MediaLibrary.formatDuration(item.entry.durationMs), style = MaterialTheme.typography.bodySmall)
-                }
-                if (item.isNew) Text("Neu", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                if (item.progress > 0f) LinearProgressIndicator(progress = { item.progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+private fun LibraryItemRow(ctx: Context, item: MediaItemView, onPlay: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().combinedClickable(
+            onClickLabel = "Abspielen",
+            onClick = onPlay,
+            onLongClickLabel = "Mit anderer App öffnen",
+            // Lange tippen: „Öffnen mit“ (System-Chooser)
+            onLongClick = {
+                OpenWith.open(ctx, Uri.parse(item.entry.uri), if (item.entry.isVideo) "video/*" else "audio/*", true)
+            },
+        ).padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            MediaThumb(ctx, item.entry)
+            Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
+                Text(item.entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val info = MediaLibrary.infoLine(item.entry)
+                if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.bodySmall)
             }
-            HorizontalDivider()
+            Text(MediaLibrary.formatDuration(item.entry.durationMs), style = MaterialTheme.typography.bodySmall)
         }
+        if (item.isNew) Text("Neu", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+        if (item.progress > 0f) LinearProgressIndicator(progress = { item.progress }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
     }
 }
 
@@ -375,14 +421,17 @@ private fun StreamDialog(ctx: Context, onRecent: (String) -> Unit, onDismiss: ()
         onDismissRequest = onDismiss,
         title = { Text("Netzwerk-Stream öffnen") },
         text = {
-            Column {
-                OutlinedTextField(url, { url = it; error = false }, singleLine = true, label = { Text("URL") })
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    url, { url = it; error = false }, singleLine = true, isError = error, label = { Text("Internetadresse") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
                 TextButton(onClick = {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
                     if (!t.isNullOrBlank()) { url = t.trim(); error = false }
                 }) { Text("Einfügen") }
-                if (error) Text("Ungültige URL", color = MaterialTheme.colorScheme.error)
+                if (error) Text("Das ist keine gültige Adresse. Sie beginnt zum Beispiel mit https:// und enthält keine Leerzeichen.", color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
@@ -412,7 +461,7 @@ private fun MediaThumb(ctx: Context, e: MediaEntry) {
             }.getOrNull()
         }
     }
-    Box(Modifier.size(width = 72.dp, height = 48.dp).clip(RoundedCornerShape(4.dp)).background(androidx.compose.ui.graphics.Color(0xFF303030))) {
+    Box(Modifier.size(width = 72.dp, height = 48.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
         bmp?.let {
             Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }

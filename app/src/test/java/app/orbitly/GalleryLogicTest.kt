@@ -183,9 +183,25 @@ class GalleryLogicTest {
             GalleryLogic.deleteMessage(listOf(img("a"), img("b"), img("c"), img("d"))),
         )
         assertEquals(
-            "a werden vom Gerät gelöscht. Das lässt sich nicht rückgängig machen.",
+            "a wird vom Gerät gelöscht. Das lässt sich nicht rückgängig machen.",
             GalleryLogic.deleteMessage(listOf(img("a"))),
         )
+    }
+
+    @Test fun loeschenRueckmeldung() {
+        assertEquals("1 Datei gelöscht.", GalleryLogic.deleteResult(deleted = 1, failed = 0))
+        assertEquals(
+            "2 Dateien gelöscht. 1 Datei konnte nicht gelöscht werden. Versuche es im Dateimanager.",
+            GalleryLogic.deleteResult(deleted = 2, failed = 1),
+        )
+        assertEquals("Löschen abgebrochen, 1 Datei bleibt erhalten.", GalleryLogic.deleteResult(deleted = 0, failed = 1, cancelled = true))
+        assertEquals("Löschen abgebrochen, 3 Dateien bleiben erhalten.", GalleryLogic.deleteResult(deleted = 0, failed = 3, cancelled = true))
+    }
+
+    @Test fun leerHinweisNenntNaechstenSchritt() {
+        assertEquals("", GalleryLogic.emptyHint(inAlbum = false, filterActive = true, partialAccess = false))
+        assertTrue(GalleryLogic.emptyHint(inAlbum = true, filterActive = false, partialAccess = false).contains("Zurück"))
+        assertTrue(GalleryLogic.emptyHint(inAlbum = false, filterActive = false, partialAccess = true).contains("Mehr freigeben"))
     }
 
     // --- Texte ---

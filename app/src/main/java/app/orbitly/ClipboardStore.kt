@@ -179,7 +179,8 @@ object ClipboardStore {
             args.add(it.toString())
         }
         // Mit Suchbegriffen wird in Kotlin gefiltert (Unicode-Kleinschreibung); das Limit gilt dann erst danach.
-        val sqlLimit = if (terms.isEmpty()) limit.toString() else null
+        // Ebenso, wenn Regeln Einträge ausblenden, sonst käme die Liste zu kurz.
+        val sqlLimit = if (terms.isEmpty() && !HideRules.hasClipRules()) limit.toString() else null
         val cursor = db.query(
             "clips", null,
             where.toString().ifEmpty { null },
@@ -202,10 +203,22 @@ object ClipboardStore {
         return result
     }
 
-    /** Zahl der angehefteten Einträge. */
+    /** Wie viele nicht angeheftete Einträge eine Aufbewahrung von [days] Tagen sofort löschen würde. */
+    fun expiredCount(days: Int): Int {
+        val db = helper?.readableDatabase ?: return 0
+        val cut = ClipboardPolicy.cutoff(System.currentTimeMillis(), days) ?: return 0
+        return db.rawQuery("SELECT COUNT(*) FROM clips WHERE created < ? AND pinned = 0", arrayOf(cut.toString()))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    /** Zahl der sichtbaren angehefteten Einträge (ausgeblendete zählen nicht mit). */
     fun pinnedCount(): Int {
         val db = helper?.readableDatabase ?: return 0
-        return db.rawQuery("SELECT COUNT(*) FROM clips WHERE pinned = 1", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        return db.query("clips", arrayOf("text"), "pinned = 1", null, null, null, null).use { c ->
+            var n = 0
+            while (c.moveToNext()) if (!HideRules.isHiddenClip(c.getString(0))) n++
+            n
+        }
     }
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, "clipboard.db", null, 2) {

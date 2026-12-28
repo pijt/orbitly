@@ -264,7 +264,7 @@ object FileOps {
                 throw e
             } catch (e: Exception) {
                 rollback(target, backup)
-                errors += "${from.name}: ${e.message ?: "Fehler"}"
+                errors += "${from.name}: ${JobErrorText.describe(e)}"
             }
         }
         return OpResult(done, skipped, errors, undo)
@@ -297,12 +297,12 @@ object FileOps {
         if (from.renameTo(to)) { st.add(size); return }
         try {
             copyTree(from, to, st)
-            if (sizeOf(to) != size) throw IOException("Größenprüfung fehlgeschlagen, Original bleibt erhalten")
+            if (sizeOf(to) != size) throw IOException("Die Kopie war unvollständig, das Original bleibt erhalten")
         } catch (e: Throwable) {
             deleteTree(to)
             throw e
         }
-        if (!deleteTree(from)) throw SourceLeftoverException("Kopiert, aber Original konnte nicht vollständig gelöscht werden")
+        if (!deleteTree(from)) throw SourceLeftoverException("Kopiert, aber das Original ließ sich nicht vollständig löschen und ist noch da")
     }
 
     private suspend fun copyTree(from: File, to: File, st: Counter) {
@@ -311,12 +311,12 @@ object FileOps {
             try {
                 Files.createSymbolicLink(to.toPath(), Files.readSymbolicLink(from.toPath()))
             } catch (e: Exception) {
-                throw IOException("Verknüpfung nicht kopierbar: ${from.name}")
+                throw IOException("Die Verknüpfung „${from.name}“ lässt sich hier nicht anlegen")
             }
             return
         }
         if (from.isDirectory) {
-            if (!to.exists() && !to.mkdirs()) throw IOException("Ordner nicht erstellbar")
+            if (!to.exists() && !to.mkdirs()) throw IOException("Der Ordner konnte nicht angelegt werden")
             for (c in from.listFiles() ?: throw IOException("Ordner nicht lesbar")) {
                 copyTree(c, File(to, c.name), st)
             }
@@ -336,7 +336,7 @@ object FileOps {
                     }
                 }
             }
-            if (!tmp.renameTo(to)) throw IOException("Ziel nicht schreibbar")
+            if (!tmp.renameTo(to)) throw IOException("Im Zielordner lässt sich nicht speichern")
             to.setLastModified(from.lastModified())
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -346,7 +346,7 @@ object FileOps {
     /** Verschiebt [paths] in [trashDir]. Rückgängig-Einträge: Papierkorb -> Original. */
     suspend fun trash(paths: List<String>, trashDir: String, onProgress: (OpProgress) -> Unit = {}): OpResult {
         val dir = File(trashDir)
-        if (!dir.exists() && !dir.mkdirs()) return OpResult(0, 0, listOf("Papierkorb nicht erstellbar"), emptyList())
+        if (!dir.exists() && !dir.mkdirs()) return OpResult(0, 0, listOf("Der Papierkorb konnte nicht angelegt werden, es wurde nichts gelöscht"), emptyList())
         val errors = mutableListOf<String>()
         val undo = mutableListOf<UndoEntry>()
         var done = 0
@@ -356,7 +356,7 @@ object FileOps {
             val from = File(p)
             if (!lexists(from)) { errors += "Nicht gefunden: ${from.name}"; continue }
             if (FileNaming.isInside(trashDir, p) || FileNaming.isInside(p, trashDir)) {
-                errors += "Papierkorb kann nicht in den Papierkorb: ${from.name}"; continue
+                errors += "Der Papierkorb selbst lässt sich nicht löschen: ${from.name}"; continue
             }
             val target = File(dir, FileNaming.unique(from.name) { File(dir, it).exists() })
             try {
@@ -372,7 +372,7 @@ object FileOps {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                errors += "${from.name}: ${e.message ?: "Fehler"}"
+                errors += "${from.name}: ${JobErrorText.describe(e)}"
             }
         }
         return OpResult(done, 0, errors, undo)
@@ -449,7 +449,7 @@ object FileOps {
 
     /** Endgültig löschen über die [FileSource] (auch Shizuku). */
     fun deletePermanently(source: FileSource, paths: List<String>): OpResult {
-        val errors = paths.mapNotNull { p -> source.delete(p)?.let { "${File(p).name}: $it" } }
+        val errors = paths.mapNotNull { p -> source.delete(p)?.let { "${File(p).name}: ${JobErrorText.text(it)}" } }
         return OpResult(paths.size - errors.size, 0, errors, emptyList())
     }
 
@@ -542,7 +542,7 @@ object FileOps {
                 done++
                 if (move) undo += UndoEntry(from = src, to = target)
             } else {
-                errors += "$name: ${r.second.take(80).ifBlank { "Fehler ${r.first}" }}"
+                errors += "$name: ${JobErrorText.text(r.second.take(200))}"
             }
         }
         if (sources.isNotEmpty()) doneBytes += sizes.last()
@@ -566,7 +566,7 @@ object FileOps {
         exec: (Array<String>) -> Pair<Int, String> = shizukuExec,
     ): OpResult {
         val dir = trashDir.trimEnd('/')
-        if (!ok(exec, "mkdir", "-p", dir)) return OpResult(0, 0, listOf("Papierkorb nicht erstellbar"), emptyList())
+        if (!ok(exec, "mkdir", "-p", dir)) return OpResult(0, 0, listOf("Der Papierkorb konnte nicht angelegt werden, es wurde nichts gelöscht"), emptyList())
         val errors = mutableListOf<String>()
         val undo = mutableListOf<UndoEntry>()
         var done = 0
@@ -576,7 +576,7 @@ object FileOps {
             onProgress(OpProgress(i.toLong(), paths.size.toLong(), name, i, paths.size))
             if (!ok(exec, "test", "-e", p)) { errors += "Nicht gefunden: $name"; continue }
             if (FileNaming.isInside(dir, p) || FileNaming.isInside(p, dir)) {
-                errors += "Papierkorb kann nicht in den Papierkorb: $name"; continue
+                errors += "Der Papierkorb selbst lässt sich nicht löschen: $name"; continue
             }
             val target = "$dir/" + FileNaming.unique(name) { !ok(exec, "test", "!", "-e", "$dir/$it") }
             val r = exec(arrayOf("mv", "--", p, target))
@@ -586,7 +586,7 @@ object FileOps {
                 exec(arrayOf("sh", "-c", "printf '%s' \"\$1\" > \"\$2\"", "sh",
                     TrashInfo.format(p, System.currentTimeMillis()), "$dir/" + TrashInfo.infoName(target.substringAfterLast('/'))))
             }
-            else errors += "$name: ${r.second.take(80).ifBlank { "Fehler ${r.first}" }}"
+            else errors += "$name: ${JobErrorText.text(r.second.take(200))}"
         }
         return OpResult(done, 0, errors, undo)
     }

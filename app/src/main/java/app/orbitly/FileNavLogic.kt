@@ -133,7 +133,9 @@ object FileNavRecentFolders {
     private val KEY: String get() = PrivateMode.scopedKey(BASE_KEY)
     private fun p(c: Context) = c.applicationContext.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE)
 
-    fun load(c: Context): List<String> = FileNavLogic.decode(p(c).getString(KEY, null))
+    /** Ohne Ordner, die im Normalbetrieb ausgeblendet sind ([HideRules]). */
+    fun load(c: Context): List<String> =
+        FileNavLogic.decode(p(c).getString(KEY, null)).filterNot { HideRules.isHiddenPath(it) }
 
     fun record(c: Context, path: String) {
         val prefs = p(c)

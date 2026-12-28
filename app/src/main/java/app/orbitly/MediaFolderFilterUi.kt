@@ -1,5 +1,13 @@
 package app.orbitly
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -45,6 +53,7 @@ fun loadFilteredEntries(ctx: Context, cfg: FolderFilterConfig): List<MediaEntry>
 }
 
 /** Dialog: Ordner einbeziehen/ausschließen, versteckte zeigen, .nomedia ignorieren. [knownKeys]: Ordner der Bibliothek zur Auswahl. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaFolderFilterDialog(knownKeys: List<String>, onDismiss: () -> Unit, onChanged: (FolderFilterConfig) -> Unit) {
     val ctx = LocalContext.current
@@ -69,19 +78,30 @@ fun MediaFolderFilterDialog(knownKeys: List<String>, onDismiss: () -> Unit, onCh
 
     @Composable
     fun Section(title: String, include: Boolean, list: List<String>) {
-        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
+        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp).semantics { heading() })
         if (list.isEmpty()) Text(if (include) "Leer = alle Ordner werden einbezogen." else "Keine Ordner ausgeschlossen.", style = MaterialTheme.typography.bodySmall)
         list.forEach { k ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(k, Modifier.weight(1f))
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.semantics { contentDescription = "Entfernen: $k" }, onClick = {
                     set(if (include) cfg.copy(includes = MediaFolderFilter.remove(cfg.includes, k)) else cfg.copy(excludes = MediaFolderFilter.remove(cfg.excludes, k)))
                 }) { Text("Entfernen") }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { pickFor = include; tree.launch(null) }) { Text("Ordner wählen") }
             TextButton(onClick = { choose = include }) { Text("Aus Bibliothek") }
+        }
+        // Auswahl direkt unter dem Knopf, der sie öffnet; am Ende des Dialogs wäre sie leicht zu übersehen.
+        if (choose == include) {
+            Text("Ordner der Bibliothek", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp).semantics { heading() })
+            if (knownKeys.none { it.isNotBlank() }) {
+                Text("Hier stehen keine Bibliotheksordner zur Auswahl. Nutze „Ordner wählen“ oder gib den Ordner unten ein.", style = MaterialTheme.typography.bodySmall)
+            }
+            knownKeys.filter { it.isNotBlank() }.forEach { k ->
+                TextButton(onClick = { add(include, k); choose = null }) { Text(k) }
+            }
+            TextButton(onClick = { choose = null }) { Text("Auswahl schließen") }
         }
     }
 
@@ -90,13 +110,26 @@ fun MediaFolderFilterDialog(knownKeys: List<String>, onDismiss: () -> Unit, onCh
         title = { Text("Ordner und Versteckte") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = cfg.showHidden, role = Role.Switch, onValueChange = { set(cfg.copy(showHidden = it)) }),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("Versteckte Dateien/Ordner zeigen", Modifier.weight(1f))
-                    Switch(cfg.showHidden, { set(cfg.copy(showHidden = it)) })
+                    Switch(checked = cfg.showHidden, onCheckedChange = null)
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(".nomedia ignorieren", Modifier.weight(1f))
-                    Switch(cfg.ignoreNomedia, { set(cfg.copy(ignoreNomedia = it)) })
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = cfg.ignoreNomedia, role = Role.Switch, onValueChange = { set(cfg.copy(ignoreNomedia = it)) }),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(".nomedia ignorieren")
+                        Text("Zeigt auch Ordner, die für Medien-Apps ausgeblendet sind.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = cfg.ignoreNomedia, onCheckedChange = null)
                 }
                 Section("Nur diese Ordner einbeziehen", true, cfg.includes)
                 Section("Diese Ordner ausschließen", false, cfg.excludes)
@@ -104,19 +137,9 @@ fun MediaFolderFilterDialog(knownKeys: List<String>, onDismiss: () -> Unit, onCh
                     input, { input = it }, singleLine = true, label = { Text("Ordner, z. B. Movies/Urlaub") },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
-                Row {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { add(true, input); input = "" }, enabled = input.isNotBlank()) { Text("Einbeziehen") }
                     TextButton(onClick = { add(false, input); input = "" }, enabled = input.isNotBlank()) { Text("Ausschließen") }
-                }
-                choose?.let { include ->
-                    Text("Ordner der Bibliothek", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                    if (knownKeys.none { it.isNotBlank() }) {
-                        Text("Die Bibliothek enthält noch keine Ordner. Nutze „Ordner wählen“ oder gib den Ordner unten ein.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    knownKeys.filter { it.isNotBlank() }.forEach { k ->
-                        TextButton(onClick = { add(include, k); choose = null }) { Text(k) }
-                    }
-                    TextButton(onClick = { choose = null }) { Text("Schließen") }
                 }
             }
         },

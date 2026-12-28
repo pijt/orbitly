@@ -114,18 +114,18 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
 
-        createChannel()
-        // Muss vor getMediaProjection laufen, sonst wirft Android 14 eine SecurityException.
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-        )
-
         try {
+            createChannel()
+            // Muss vor getMediaProjection laufen, sonst wirft Android 14 eine SecurityException.
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
             start(resultCode, data)
         } catch (e: Exception) {
+            toast("Der Screenshot-Dienst konnte nicht starten. Bitte nochmal versuchen und die Bildschirmaufnahme erlauben.")
             stopSelf()
         }
         return START_NOT_STICKY
@@ -223,6 +223,17 @@ class CaptureService : Service() {
      */
     fun grab(): Bitmap? = synchronized(lock) {
         val image = held ?: return null
+        try {
+            copyOf(image)
+        } catch (e: RuntimeException) {
+            // Bild schon geschlossen oder Puffer kürzer als erwartet (gerätespezifisch): wie „noch kein Bild“.
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+    }
+
+    private fun copyOf(image: Image): Bitmap {
         val plane = image.planes[0]
         val rowPadding = plane.rowStride - plane.pixelStride * image.width
         val padded = Bitmap.createBitmap(
@@ -232,9 +243,10 @@ class CaptureService : Service() {
         )
         plane.buffer.rewind()
         padded.copyPixelsFromBuffer(plane.buffer)
+        if (rowPadding == 0) return padded
         val result = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
         if (result !== padded) padded.recycle()
-        result
+        return result
     }
 
     // --- Bildschirmaufnahme ---
@@ -347,6 +359,11 @@ class CaptureService : Service() {
             recordingPfd = pfd
             recordingWidth = width and 1.inv()
             recordingHeight = height and 1.inv()
+            // Während der Aufnahme kommen keine Einzelbilder; das alte Bild wäre ein falscher Screenshot.
+            synchronized(lock) {
+                held?.close()
+                held = null
+            }
             OverlayBus.recording = true
             refreshNotification()
             true
@@ -366,7 +383,11 @@ class CaptureService : Service() {
         val stopped = runCatching { r.stop() }.isSuccess
         runCatching { r.release() }
         val uri = recordingUri
-        if (uri != null) ScreenshotStore.finishVideo(this, uri, recordingPfd)
+        if (uri != null) {
+            // Ohne sauberes Ende ist die Datei nicht abspielbar: nicht in der Galerie liegen lassen.
+            if (stopped) ScreenshotStore.finishVideo(this, uri, recordingPfd)
+            else ScreenshotStore.discardVideo(this, uri, recordingPfd)
+        }
         val region = recordingRegion
         val w = recordingWidth
         val h = recordingHeight
@@ -378,6 +399,8 @@ class CaptureService : Service() {
         OverlayService.instance?.setHiddenForRecording(false)
         demoteFromMicrophone()
         refreshNotification()
+        // Wurde während der Aufnahme gedreht, stimmt die Bildgröße für Screenshots sonst nicht mehr.
+        handler.post { rebuildForNewSize() }
 
         if (stopped && uri != null && region != null && !RecordingLogic.isFullScreen(region, w, h)) {
             toast("Aufnahme gespeichert, Bereich wird zugeschnitten")
@@ -392,7 +415,7 @@ class CaptureService : Service() {
             }
             return
         }
-        toast(if (stopped) "Aufnahme gespeichert in Filme/Orbitly" else "Aufnahme war zu kurz")
+        toast(if (stopped) "Aufnahme gespeichert in Filme/Orbitly" else "Aufnahme war zu kurz und wurde nicht gespeichert")
     }
 
     private fun toast(text: String) {

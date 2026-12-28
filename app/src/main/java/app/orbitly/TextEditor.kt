@@ -3,59 +3,71 @@ package app.orbitly
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** Reine Textlogik des Editors (ohne Android-Abhängigkeit, getestet in TextEditorTest). */
 /** Schriftgröße des Editors (rein, getestet in EditorFontLogicTest). */
 object EditorFontLogic {
     const val DEFAULT = 13
@@ -64,6 +76,7 @@ object EditorFontLogic {
     fun step(current: Int, delta: Int): Int = (current + delta).coerceIn(MIN, MAX)
 }
 
+/** Reine Textlogik des Editors (ohne Android-Abhängigkeit, getestet in TextEditorTest). */
 object TextEditorLogic {
 
     /** Gelesener Text samt erkannter Codierung. [bom] = Byte-Order-Mark war vorhanden und wird beim Speichern wieder geschrieben. */
@@ -108,6 +121,10 @@ object TextEditorLogic {
         }
         return mark + body
     }
+
+    /** Lässt sich [text] ohne Verlust in [charset] speichern? Sonst würden Zeichen zu „?“. UTF-8/16 können alles. */
+    fun canEncode(text: String, charset: Charset): Boolean =
+        charset == UTF8 || charset == UTF16LE || charset == UTF16BE || charset.newEncoder().canEncode(text)
 
     /** Anzeigename der Codierung, z. B. „UTF-8“. */
     fun charsetLabel(decoded: Decoded): String {
@@ -290,11 +307,11 @@ object TextEditorLogic {
     fun saveErrorMessage(e: Throwable): String {
         val m = (e.message ?: "").lowercase()
         return when {
-            isNoSpace(e) -> "Speichern fehlgeschlagen: Speicher voll"
-            "erofs" in m || "read-only" in m || "read only" in m -> "Speichern fehlgeschlagen: Datei ist schreibgeschützt"
+            isNoSpace(e) -> "Speichern fehlgeschlagen: Speicher voll. Schaffe Platz und speichere noch einmal."
+            "erofs" in m || "read-only" in m || "read only" in m -> "Speichern fehlgeschlagen: Die Datei ist schreibgeschützt."
             e is SecurityException || "eacces" in m || "permission" in m || "eperm" in m ->
-                "Speichern fehlgeschlagen: keine Schreibrechte"
-            else -> "Speichern fehlgeschlagen" + if (m.isNotEmpty()) ": ${e.message}" else ""
+                "Speichern fehlgeschlagen: Für diese Datei fehlen die Schreibrechte."
+            else -> "Speichern fehlgeschlagen. Deine Änderungen stehen noch im Editor, versuche es noch einmal."
         }
     }
 }
@@ -399,6 +416,7 @@ private fun writeEditorUri(context: Context, uri: Uri, bytes: ByteArray, allowTr
  * Texteditor: Datei laden, bearbeiten (Suchen/Ersetzen, Zeilennummern, Rückgängig, Umbruch), speichern.
  * Ohne [uri] wird [sharedText] (geteilter Text, EXTRA_TEXT) bearbeitet; Speichern ist dann nicht möglich.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
     val context = LocalContext.current
@@ -422,6 +440,21 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
     val history = remember { UndoHistory() }
     var historyVersion by remember { mutableIntStateOf(0) }
     var wtAsk by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var utf8Ask by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    // Merkt sich, dass es Ungespeichertes gab; großer Text selbst wird nicht im Zustand abgelegt (siehe EditorValueSaver).
+    var unsaved by rememberSaveable { mutableStateOf(false) }
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
+    val layoutRef = remember { arrayOfNulls<TextLayoutResult>(1) }
+
+    // Tastatur verkleinert den Editor, statt die Schreibstelle zu verdecken.
+    DisposableEffect(Unit) {
+        val window = (context as? Activity)?.window
+        val before = window?.attributes?.softInputMode
+        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        onDispose { if (window != null && before != null) window.setSoftInputMode(before) }
+    }
 
     LaunchedEffect(uri, sharedText) {
         if (uri == null) {
@@ -447,10 +480,10 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
         }
         val pair = r.getOrNull()
         if (pair == null) {
-            failMsg = "Die Datei konnte nicht gelesen werden"
+            failMsg = "Die Datei konnte nicht gelesen werden. Vielleicht wurde sie verschoben oder gelöscht, oder der Zugriff fehlt."
         } else if (pair.second == null) {
             failMsg = "Die Datei ist zu groß für den Editor (Grenze " +
-                TextEditorLogic.formatSize(TextEditorLogic.MAX_BYTES) + ")"
+                TextEditorLogic.formatSize(TextEditorLogic.MAX_BYTES) + "). Öffne sie mit einer anderen App."
         } else {
             val d = pair.second!!
             if (TextEditorLogic.sizeVerdict(pair.first) == TextEditorLogic.SizeVerdict.WARN) warnSize = pair.first
@@ -460,6 +493,9 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
             if (hasText && value.text.isNotEmpty()) {
                 // Zustand wiederhergestellt: ungespeicherte Änderungen behalten
             } else {
+                if (hasText && unsaved) {
+                    Toast.makeText(context, "Die letzten ungespeicherten Änderungen konnten nicht wiederhergestellt werden.", Toast.LENGTH_LONG).show()
+                }
                 value = TextFieldValue(t)
                 savedHash = t.hashCode()
                 hasText = true
@@ -479,6 +515,24 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
         value = value.copy(selection = TextRange(start, start + len))
     }
 
+    /** Stelle im Text sichtbar machen (die Markierung allein scrollt nicht). */
+    fun reveal(offset: Int) {
+        val layout = layoutRef[0] ?: return
+        val o = offset.coerceIn(0, layout.layoutInput.text.length)
+        val line = layout.getLineForOffset(o)
+        scope.launch { vScroll.animateScrollTo((layout.getLineTop(line) - vScroll.viewportSize / 3f).toInt().coerceAtLeast(0)) }
+        if (!wrap) {
+            val x = layout.getHorizontalPosition(o, usePrimaryDirection = true)
+            scope.launch { hScroll.animateScrollTo((x - hScroll.viewportSize / 3f).toInt().coerceAtLeast(0)) }
+        }
+    }
+
+    fun findNextHit() {
+        val i = TextEditorLogic.findNext(value.text, query, value.selection.max, ignoreCase)
+        if (i >= 0) { select(i, query.length); reveal(i) }
+        else Toast.makeText(context, if (query.isEmpty()) "Gib zuerst einen Suchtext ein" else "Kein Treffer", Toast.LENGTH_SHORT).show()
+    }
+
     val d = loaded
     val fail = failMsg
     if (fail != null) {
@@ -490,47 +544,67 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
         return
     }
     val canSave = uri != null
-    val dirty = canSave && value.text.hashCode() != savedHash
+    val changed = value.text.hashCode() != savedHash
+    val dirty = canSave && changed
+    LaunchedEffect(dirty) { unsaved = dirty }
     val canUndo = historyVersion >= 0 && history.canUndo
     val canRedo = historyVersion >= 0 && history.canRedo
 
-    fun doSave(allowTruncateMode: Boolean = false, then: () -> Unit = {}) {
+    fun doSave(allowTruncateMode: Boolean = false, asUtf8: Boolean = false, then: () -> Unit = {}) {
         val target = uri ?: return
+        if (saving) return
         val text = value.text
+        val charset = if (asUtf8) Charsets.UTF_8 else d.charset
+        val bom = !asUtf8 && d.bom
+        if (!TextEditorLogic.canEncode(text, charset)) {
+            utf8Ask = { doSave(allowTruncateMode = allowTruncateMode, asUtf8 = true, then = then) }
+            return
+        }
+        saving = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = TextEditorLogic.encode(TextEditorLogic.applyLineEnding(text, ending), d.charset, d.bom)
+                    val bytes = TextEditorLogic.encode(TextEditorLogic.applyLineEnding(text, ending), charset, bom)
                     writeEditorUri(context, target, bytes, allowTruncateMode)
                 }
             }
+            saving = false
             val err = result.exceptionOrNull()
             if (err == null) {
                 savedHash = text.hashCode()
+                if (asUtf8) loaded = d.copy(charset = Charsets.UTF_8, bom = false)
                 toastOnMain(context, "Gespeichert", Toast.LENGTH_SHORT)
                 then()
             } else if (err is WtFallbackRequired) {
-                wtAsk = { doSave(true, then) }
+                wtAsk = { doSave(allowTruncateMode = true, asUtf8 = asUtf8, then = then) }
             } else {
                 toastOnMain(context, TextEditorLogic.saveErrorMessage(err), Toast.LENGTH_LONG)
             }
         }
     }
 
-    BackHandler(enabled = dirty) { showLeave = true }
+    BackHandler(enabled = changed) { showLeave = true }
     if (showLeave) {
         AlertDialog(
             onDismissRequest = { showLeave = false },
             title = { Text("Ungespeicherte Änderungen") },
-            text = { Text("Die Datei wurde geändert. Vor dem Schließen speichern?") },
+            text = {
+                Text(
+                    if (canSave) "Du hast die Datei geändert. Vor dem Schließen speichern?"
+                    else "Dieser Text gehört zu keiner Datei und kann hier nicht gespeichert werden. Beim Schließen gehen deine Änderungen verloren. " +
+                        "Kopiere ihn vorher, wenn du ihn behalten willst.",
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    showLeave = false
-                    doSave(false) { (context as? Activity)?.finish() }
-                }) { Text("Speichern") }
+                if (canSave) {
+                    TextButton(onClick = {
+                        showLeave = false
+                        doSave(then = { (context as? Activity)?.finish() })
+                    }) { Text("Speichern") }
+                }
             },
             dismissButton = {
-                Row {
+                FlowRow {
                     TextButton(onClick = { showLeave = false }) { Text("Abbrechen") }
                     TextButton(onClick = {
                         showLeave = false
@@ -548,8 +622,8 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
             title = { Text("Sicheres Speichern nicht möglich") },
             text = {
                 Text(
-                    "Die Quelle erlaubt kein sicheres Überschreiben. Beim Speichern im Modus „wt“ wird die Datei " +
-                        "zuerst geleert; bricht das Speichern ab, kann sie leer bleiben. Trotzdem speichern?",
+                    "An diesem Speicherort muss die Datei zuerst geleert und dann neu geschrieben werden. " +
+                        "Bricht das Speichern dabei ab, kann der Inhalt verloren gehen. Trotzdem speichern?",
                 )
             },
             confirmButton = { TextButton(onClick = { wtAsk = null; askWt() }) { Text("Trotzdem speichern") } },
@@ -557,9 +631,25 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
         )
     }
 
-    Column(Modifier.fillMaxSize()) {
+    val askUtf8 = utf8Ask
+    if (askUtf8 != null) {
+        AlertDialog(
+            onDismissRequest = { utf8Ask = null },
+            title = { Text("Zeichen passen nicht zur Datei") },
+            text = {
+                Text(
+                    "Der Text enthält Zeichen, die es im bisherigen Format der Datei (" + TextEditorLogic.charsetLabel(d) +
+                        ") nicht gibt. Sie würden als „?“ gespeichert. Im Format UTF-8 bleiben alle Zeichen erhalten.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { utf8Ask = null; askUtf8() }) { Text("Als UTF-8 speichern") } },
+            dismissButton = { TextButton(onClick = { utf8Ask = null }) { Text("Abbrechen") } },
+        )
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            if (canSave) TextButton(onClick = { doSave() }, enabled = dirty) { Text("Speichern") }
+            if (canSave) TextButton(onClick = { doSave() }, enabled = dirty && !saving) { Text("Speichern") }
             TextButton(onClick = {
                 history.undo(UndoHistory.Snap(value.text, value.selection.start))?.let {
                     value = TextFieldValue(it.text, TextRange(it.selection.coerceIn(0, it.text.length)))
@@ -578,13 +668,15 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
             Text("$fontSize", style = MaterialTheme.typography.labelSmall)
             TextButton(onClick = { fontSize = EditorFontLogic.step(fontSize, 1) }, enabled = fontSize < EditorFontLogic.MAX) { Text("A+", modifier = Modifier.semantics { contentDescription = "Schrift größer" }) }
             TextButton(onClick = { wrap = !wrap }) { Text(if (wrap) "Umbruch aus" else "Umbruch an") }
-            Text(
-                (if (canSave) "" else "Geteilter Text (nicht gespeichert) · ") +
-                    TextEditorLogic.charsetLabel(d) + " · " + ending.name + if (dirty) " · geändert" else "",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(start = 8.dp),
-            )
         }
+        // Eigene Zeile: am Ende der scrollenden Leiste wäre „nicht gespeichert“ meist nicht zu sehen.
+        Text(
+            (if (!canSave) "Geteilter Text, kann nicht gespeichert werden" else if (saving) "Wird gespeichert …"
+            else if (dirty) "Geändert, nicht gespeichert" else "Keine Änderungen") +
+                " · " + TextEditorLogic.charsetLabel(d) + " · " + ending.name,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+        )
         if (warnSize > 0L) {
             Text(
                 "Große Datei (" + TextEditorLogic.formatSize(warnSize) + "): Bearbeiten kann langsam sein.",
@@ -594,66 +686,90 @@ fun TextEditorScreen(uri: Uri?, sharedText: String? = null) {
             )
         }
         if (showFind) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(query, { query = it }, label = { Text("Suchen") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        val i = TextEditorLogic.findNext(value.text, query, value.selection.max, ignoreCase)
-                        if (i >= 0) select(i, query.length) else Toast.makeText(context, "Kein Treffer", Toast.LENGTH_SHORT).show()
-                    }) { Text("Weiter") }
+            // Höhe begrenzt und scrollbar, damit bei Tastatur und großer Schrift noch Text zu sehen ist.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 240.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
+            ) {
+                OutlinedTextField(query, { query = it }, label = { Text("Suchen nach") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                FlowRow {
+                    TextButton(onClick = { findNextHit() }) { Text("Weiter") }
+                    FilterChip(
+                        selected = !ignoreCase,
+                        onClick = { ignoreCase = !ignoreCase },
+                        label = { Text("Groß-/Kleinschreibung beachten") },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(replacement, { replacement = it }, label = { Text("Ersetzen durch") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(replacement, { replacement = it }, label = { Text("Ersetzen durch") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                FlowRow {
                     TextButton(onClick = {
                         val sel = value.selection
                         val r = TextEditorLogic.replaceAt(value.text, sel.min, query, replacement, ignoreCase)
                         if (r != null && sel.length == query.length) {
                             applyText(TextFieldValue(r, TextRange(sel.min + replacement.length)), force = true)
                         }
-                        val i = TextEditorLogic.findNext(value.text, query, value.selection.max, ignoreCase)
-                        if (i >= 0) select(i, query.length)
+                        findNextHit()
                     }) { Text("Ersetzen") }
                     TextButton(onClick = {
                         val (t, n) = TextEditorLogic.replaceAll(value.text, query, replacement, ignoreCase)
                         if (n > 0) applyText(TextFieldValue(t, TextRange(0)), force = true)
-                        Toast.makeText(context, "$n Ersetzungen", Toast.LENGTH_SHORT).show()
-                    }) { Text("Alle") }
+                        val msg = if (n == 0) "Kein Treffer" else "$n-mal ersetzt. „Rückgängig“ macht es rückgängig."
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }) { Text("Alle ersetzen") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { ignoreCase = !ignoreCase }) { Text(if (ignoreCase) "Groß/klein egal" else "Groß/klein beachten") }
-                    OutlinedTextField(gotoLine, { gotoLine = it.filter(Char::isDigit) }, label = { Text("Zeile") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        gotoLine,
+                        { gotoLine = it.filter(Char::isDigit) },
+                        label = { Text("Zeile") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
                     TextButton(onClick = {
                         val n = gotoLine.toIntOrNull()
                         if (n != null) {
                             val o = TextEditorLogic.offsetOfLine(value.text, n)
                             value = value.copy(selection = TextRange(o))
+                            reveal(o)
                         }
                     }) { Text("Gehe zu") }
                 }
             }
         }
         val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSize.sp, color = MaterialTheme.colorScheme.onSurface)
-        val vScroll = rememberScrollState()
-        Row(Modifier.weight(1f).fillMaxWidth().verticalScroll(vScroll)) {
-            if (lineNumbers && !wrap) {
-                Text(
-                    TextEditorLogic.lineNumbers(value.text),
-                    style = style.copy(color = MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 6.dp),
-                )
-            }
-            val boxMod = if (wrap) Modifier.weight(1f).padding(start = 6.dp)
-            else Modifier.horizontalScroll(rememberScrollState()).padding(start = 6.dp)
-            Box(boxMod) {
-                BasicTextField(
-                    value = value,
-                    modifier = if (wrap) Modifier.fillMaxWidth() else Modifier,
-                    onValueChange = { applyText(it) },
-                    textStyle = style,
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // Mindestgröße = sichtbare Fläche: Tippen unter oder neben kurzem Text setzt den Cursor.
+            val minH = maxHeight
+            val minW = (maxWidth - 72.dp).coerceAtLeast(48.dp)
+            Row(Modifier.fillMaxSize().verticalScroll(vScroll)) {
+                if (lineNumbers && !wrap) {
+                    val numbers = remember(value.text) { TextEditorLogic.lineNumbers(value.text) }
+                    Text(
+                        numbers,
+                        style = style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 6.dp)
+                            .clearAndSetSemantics { },
+                    )
+                }
+                val boxMod = if (wrap) Modifier.weight(1f).padding(start = 6.dp)
+                else Modifier.horizontalScroll(hScroll).padding(start = 6.dp)
+                Box(boxMod) {
+                    BasicTextField(
+                        value = value,
+                        modifier = (if (wrap) Modifier.fillMaxWidth() else Modifier.widthIn(min = minW)).heightIn(min = minH),
+                        onValueChange = { applyText(it) },
+                        onTextLayout = { layoutRef[0] = it },
+                        textStyle = style,
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    )
+                }
             }
         }
     }

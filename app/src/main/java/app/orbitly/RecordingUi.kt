@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -46,14 +45,15 @@ fun RecordingSettingsPanel() {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Serie von Screenshots", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Untereinander statt nebeneinander: Beschriftungen bleiben auch bei großer Schrift lesbar.
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = count,
                 onValueChange = { count = it.filter(Char::isDigit).take(3) },
                 label = { Text("Anzahl (${RecordingLogic.MIN_COUNT} bis ${RecordingLogic.MAX_COUNT})") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = seconds,
@@ -61,7 +61,7 @@ fun RecordingSettingsPanel() {
                 label = { Text("Abstand in Sekunden") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Button(
@@ -81,6 +81,12 @@ fun RecordingSettingsPanel() {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Serie starten")
+        }
+        if (!OverlayBus.capturing) {
+            Text(
+                "Dafür zuerst den Screenshot-Dienst starten.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         OutlinedButton(
             onClick = { BurstScreenshot.cancel() },

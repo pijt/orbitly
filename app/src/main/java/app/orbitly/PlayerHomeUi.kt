@@ -1,5 +1,13 @@
 package app.orbitly
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -150,7 +158,7 @@ private fun ContinueCard(item: RecentItem, positionMs: Long, onContinue: () -> U
                 VideoPreview(item.uri, positionMs, Modifier.size(width = 128.dp, height = 72.dp))
                 Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {
                     Text(PlayerHomeLogic.CONTINUE_LABEL, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyLarge)
+                    Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     Text(label, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -160,10 +168,10 @@ private fun ContinueCard(item: RecentItem, positionMs: Long, onContinue: () -> U
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Fortschritt " + (fraction * 100).toInt() + " Prozent" },
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val buttons: @Composable (Modifier) -> Unit = { mainModifier ->
                 Button(
                     onClick = onContinue,
-                    modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics { contentDescription = (if (positionMs > 0L) "Fortsetzen: " else "Abspielen: ") + item.title },
+                    modifier = mainModifier.heightIn(min = 56.dp).semantics { contentDescription = (if (positionMs > 0L) "Fortsetzen: " else "Abspielen: ") + item.title },
                 ) { Text(if (positionMs > 0L) "Fortsetzen" else "Abspielen") }
                 if (positionMs > 0L) {
                     OutlinedButton(
@@ -172,6 +180,8 @@ private fun ContinueCard(item: RecentItem, positionMs: Long, onContinue: () -> U
                     ) { Text("Von vorn") }
                 }
             }
+            if (mediaLargeFont()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.fillMaxWidth()) }
+            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { buttons(Modifier.weight(1f)) }
         }
     }
 }
@@ -196,6 +206,7 @@ private fun RecentRow(item: RecentItem, positionMs: Long, onPlay: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
     val ctx = LocalContext.current
@@ -205,8 +216,8 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
     var positions by remember { mutableStateOf(store.allPositions()) }
     val usage = remember { UsageStore(ctx, "video") }
     var topUsed by remember { mutableStateOf(usage.top(8)) }
-    var browse by remember { mutableStateOf(false) }
-    var browseStart by remember { mutableStateOf<String?>(null) }
+    var browse by rememberSaveable { mutableStateOf(false) }
+    var browseStart by rememberSaveable { mutableStateOf<String?>(null) }
     var showFilter by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     val resumeOn = remember { PlayerSettings.resumeEnabled(ctx) }
@@ -229,7 +240,7 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
             val mime = ctx.contentResolver.getType(uri)
             val title = PlayerHomeLogic.displayTitle(name, uri.toString())
             if (!PlayerHomeLogic.isPlayable(mime, title)) {
-                Toast.makeText(ctx, "Das ist keine Video- oder Audiodatei.", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, "Das ist keine Video- oder Audiodatei. Bitte wähle eine andere Datei.", Toast.LENGTH_LONG).show()
             } else {
                 val item = RecentItem(uri.toString(), title, PlayerHomeLogic.isVideo(mime, title))
                 recents.record(item)
@@ -252,18 +263,19 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
     val videos = PlayerHomeLogic.videosOnly(recent)
     val continueItem = PlayerHomeLogic.continueItem(recent)
 
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding()) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         item(key = "head") {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Bricht um, wenn Titel und Knöpfe nicht nebeneinander passen (schmales Display, große Schrift).
+            FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     "Orbitly Player",
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f).padding(vertical = 16.dp).semantics { heading() }.privateEntry(ctx),
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(vertical = 16.dp).semantics { heading() }.privateEntry(ctx),
                 )
-                AppNavMoreApps(current = AppTarget.VIDEO_PLAYER)
+                AppNavMoreApps(current = AppTarget.VIDEO_PLAYER, modifier = Modifier.align(Alignment.CenterVertically))
                 TextButton(
                     onClick = { showOptions = true },
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Optionen: Startverhalten und Einhandbedienung" },
+                    modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp).semantics { contentDescription = "Optionen: Startverhalten und Einhandbedienung" },
                 ) { Text("Optionen") }
             }
         }
@@ -382,7 +394,7 @@ fun PlayerHomeScreen(autoOpenFile: Boolean = false) {
             onDismissRequest = { showOptions = false },
             confirmButton = { TextButton(onClick = { showOptions = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Fertig") } },
             title = { Text("Optionen") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { PlayerStartOptions() } },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) { PlayerStartOptions() } },
         )
     }
 }

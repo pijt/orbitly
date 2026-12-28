@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,7 +94,9 @@ fun FilePrivateBar(onLeave: () -> Unit, modifier: Modifier = Modifier) {
         )
         TextButton(
             onClick = onLeave,
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            // Akzentfarbe auf secondaryContainer ist je nach Wahl kaum lesbar: Textfarbe der Leiste nehmen
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).semantics { contentDescription = "Privat-Modus beenden" },
         ) { Text("Beenden") }
     }
 }

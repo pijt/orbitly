@@ -6,16 +6,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
-import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
@@ -35,6 +33,7 @@ object RegionSelect {
     private var wm: WindowManager? = null
     private var overlay: RegionSelectOverlay? = null
     private var postBar: View? = null
+    private var postBarParams: WindowManager.LayoutParams? = null
     private var startX = 0f
     private var startY = 0f
     private var screenW = 0
@@ -46,6 +45,9 @@ object RegionSelect {
     val isActive: Boolean
         get() = overlay != null || capturing || postBar != null
 
+    /** true in dem kurzen Moment, in dem Button und Rahmen für das Bildschirmfoto ausgeblendet sind. */
+    val isCapturing: Boolean get() = capturing
+
     /** Zeigt das Rubber-Band-Rechteck ab dem Punkt (Bildschirmpixel). */
     fun begin(service: OverlayService, startX: Float, startY: Float) {
         cancel()
@@ -54,18 +56,14 @@ object RegionSelect {
         this.wm = manager
         this.startX = startX
         this.startY = startY
-        val (w, h) = realScreenSize(manager)
+        val (w, h) = ScreenPickWindow.screenSize(manager)
         screenW = w
         screenH = h
         val o = RegionSelectOverlay(service, manager)
         if (!o.show()) {
             this.service = null
             this.wm = null
-            Toast.makeText(
-                service,
-                "Anzeige nicht möglich: Berechtigung „Über anderen Apps anzeigen“ prüfen.",
-                Toast.LENGTH_LONG,
-            ).show()
+            Toast.makeText(service, ScreenPickWindow.DENIED_TEXT, Toast.LENGTH_LONG).show()
             return
         }
         overlay = o
@@ -76,7 +74,8 @@ object RegionSelect {
     fun update(x: Float, y: Float) {
         val o = overlay ?: return
         if (capturing) return
-        o.setBox(RegionSelectLogic.normalize(startX, startY, x, y, screenW, screenH))
+        // Größenanzeige immer auf der Seite, die der Finger nicht verdeckt.
+        o.setBox(RegionSelectLogic.normalize(startX, startY, x, y, screenW, screenH), labelBelow = y < startY)
     }
 
     /** Beendet die Auswahl und nimmt den Ausschnitt auf. Zu klein gilt als Abbruch. */
@@ -101,10 +100,43 @@ object RegionSelect {
         removePostBar()
         if (capturing) {
             capturing = false
-            service?.setHiddenForRecording(false)
+            service?.setHiddenForCapture(false)
         }
         service = null
         wm = null
+    }
+
+    /** Offene Nachaktions-Leiste schließen; der Ausschnitt wird wie beim Ignorieren gespeichert. */
+    fun finishPending() {
+        autoSave?.run()
+    }
+
+    /** Dienst endet: offenen Ausschnitt sichern, alle Fenster weg. */
+    fun shutdown() {
+        finishPending()
+        cancel()
+    }
+
+    /** Bildschirm gedreht: laufende Auswahl abbrechen; eine offene Leiste bleibt und rückt ins Bild. */
+    fun onScreenChanged() {
+        val manager = wm ?: return
+        val (w, h) = ScreenPickWindow.screenSize(manager)
+        if (w == screenW && h == screenH) return
+        val bar = postBar
+        val svc = service
+        if (bar == null || svc == null) {
+            cancel()
+            return
+        }
+        screenW = w
+        screenH = h
+        // Der Rahmen passt nicht mehr zum gedrehten Inhalt.
+        overlay?.dismiss()
+        overlay = null
+        val params = postBarParams ?: return
+        val area = ScreenPickWindow.safeArea(svc, manager)
+        placeBar(svc, bar, params, area, RegionSelectLogic.Box(area.left, area.bottom, area.right, area.bottom))
+        runCatching { manager.updateViewLayout(bar, params) }
     }
 
     /** Nimmt einen Bereich direkt auf (z. B. Bounds eines erkannten Objekts) und bietet die Nachaktionen an. */
@@ -113,7 +145,7 @@ object RegionSelect {
         val manager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         this.service = service
         this.wm = manager
-        val (w, h) = realScreenSize(manager)
+        val (w, h) = ScreenPickWindow.screenSize(manager)
         screenW = w
         screenH = h
         val box = RegionSelectLogic.normalize(left, top, right, bottom, screenW, screenH)
@@ -127,56 +159,47 @@ object RegionSelect {
     // --- Aufnahme ---
 
     private fun capture(svc: OverlayService, box: RegionSelectLogic.Box) {
-        val capture = CaptureService.instance
+        val capture = svc.captureOrExplain()
         if (capture == null) {
-            // Wie beim Zuschnitt: Dienst fehlt, Erlaubnis anfragen.
-            Toast.makeText(
-                svc,
-                "Screenshot-Dienst startet. Bitte die Bildschirmaufnahme erlauben und die Geste danach nochmal auslösen.",
-                Toast.LENGTH_LONG,
-            ).show()
             cancel()
-            svc.startActivity(
-                android.content.Intent(svc, CaptureRequestActivity::class.java)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
             return
         }
         ScreenshotStore.watermarkPackage = FloatAccessibilityService.instance?.lastApp
         capturing = true
         val gen = ++generation
         overlay?.setVisible(false)
-        svc.setHiddenForRecording(true)
+        svc.setHiddenForCapture(true)
         handler.postDelayed({
             if (gen != generation) return@postDelayed
             val full = capture.grab()
-            svc.setHiddenForRecording(false)
             capturing = false
+            svc.setHiddenForCapture(false)
             if (full == null) {
                 Toast.makeText(svc, "Noch kein Bild verfügbar, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
                 cancel()
                 return@postDelayed
             }
-            val part = cropBitmap(full, box)
+            val fullBox = RegionSelectLogic.toBitmap(box, screenW, screenH, full.width, full.height)
+            val source = CropSource(fullBox.left, fullBox.top, full.width, full.height)
+            val part = cropBitmap(full, fullBox)
             if (full !== part) full.recycle()
             if (part == null) {
-                Toast.makeText(svc, "Speichern fehlgeschlagen", Toast.LENGTH_SHORT).show()
+                Toast.makeText(svc, "Der Bereich konnte nicht ausgeschnitten werden, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
                 cancel()
                 return@postDelayed
             }
-            afterCapture(svc, box, part)
+            afterCapture(svc, box, part, source)
         }, HIDE_DELAY_MS)
     }
 
-    private fun cropBitmap(full: Bitmap, box: RegionSelectLogic.Box): Bitmap? {
-        val b = RegionSelectLogic.toBitmap(box, screenW, screenH, full.width, full.height)
+    private fun cropBitmap(full: Bitmap, b: RegionSelectLogic.Box): Bitmap? {
         if (b.width <= 0 || b.height <= 0) return null
         return runCatching { Bitmap.createBitmap(full, b.left, b.top, b.width, b.height) }.getOrNull()
     }
 
     // --- Nachaktionen ---
 
-    private fun afterCapture(svc: OverlayService, box: RegionSelectLogic.Box, part: Bitmap) {
+    private fun afterCapture(svc: OverlayService, box: RegionSelectLogic.Box, part: Bitmap, source: CropSource) {
         if (!AppSettings.regionPostBarEnabled) {
             saveAndToast(svc, part)
             cancel()
@@ -188,7 +211,7 @@ object RegionSelect {
         }
         o.setVisible(true)
         o.setBox(box, dimmed = false)
-        if (!showPostBar(svc, box, part)) {
+        if (!showPostBar(svc, box, part, source)) {
             saveAndToast(svc, part)
             cancel()
             return
@@ -201,17 +224,27 @@ object RegionSelect {
             cancel()
         }
         autoSave = task
-        handler.postDelayed(task, POST_BAR_TIMEOUT_MS)
+        handler.postDelayed(task, postBarTimeoutMs(svc))
     }
 
-    private fun saveAndToast(svc: Context, part: Bitmap): android.net.Uri? {
-        val uri = ScreenshotStore.save(svc, part)
-        Toast.makeText(
-            svc,
-            if (uri != null) "Gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen",
-            Toast.LENGTH_SHORT,
-        ).show()
-        return uri
+    /** Speichert im Hintergrund; [part] wird danach freigegeben. */
+    private fun saveAndToast(svc: Context, part: Bitmap) {
+        ScreenshotStore.saveAsync(svc, part, recycle = true) { uri ->
+            Toast.makeText(
+                svc,
+                if (uri != null) "Gespeichert in Bilder/Orbitly" else ScreenshotStore.SAVE_FAILED,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    /** 6 s; wer in den Bedienungshilfen mehr Zeit zum Reagieren eingestellt hat, bekommt sie auch hier. */
+    private fun postBarTimeoutMs(context: Context): Long {
+        val am = context.getSystemService(AccessibilityManager::class.java) ?: return POST_BAR_TIMEOUT_MS
+        return am.getRecommendedTimeoutMillis(
+            POST_BAR_TIMEOUT_MS.toInt(),
+            AccessibilityManager.FLAG_CONTENT_CONTROLS or AccessibilityManager.FLAG_CONTENT_TEXT,
+        ).toLong()
     }
 
     private fun stopAutoSave() {
@@ -219,54 +252,71 @@ object RegionSelect {
         autoSave = null
     }
 
-    private fun showPostBar(svc: OverlayService, box: RegionSelectLogic.Box, part: Bitmap): Boolean {
+    private fun showPostBar(
+        svc: OverlayService,
+        box: RegionSelectLogic.Box,
+        part: Bitmap,
+        source: CropSource,
+    ): Boolean {
         val manager = wm ?: return false
         val density = svc.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
         val bar = LinearLayout(svc).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.argb(220, 0, 0, 0))
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
         }
+        bar.addView(
+            TextView(svc).apply {
+                text = "Ohne Auswahl wird der Bereich gleich gespeichert."
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            },
+        )
+        val buttons = ScreenPickFlowLayout(svc, dp(4))
+        bar.addView(buttons)
         fun add(label: String, onClick: () -> Unit) {
-            val button = Button(svc).apply {
-                text = label
-                isAllCaps = false
-                textSize = 12f
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = dp(44)
-                minimumHeight = dp(44)
-                setPadding(dp(8), 0, dp(8), 0)
-                setOnClickListener {
-                    stopAutoSave()
-                    onClick()
-                }
-            }
-            bar.addView(button, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            buttons.addView(
+                Button(svc).apply {
+                    text = label
+                    isAllCaps = false
+                    textSize = 13f
+                    minWidth = 0
+                    minimumWidth = dp(48)
+                    minHeight = dp(48)
+                    minimumHeight = dp(48)
+                    setPadding(dp(10), 0, dp(10), 0)
+                    setOnClickListener {
+                        stopAutoSave()
+                        onClick()
+                    }
+                },
+            )
         }
 
         add("Speichern") {
-            saveAndToast(svc, part)
             cancel()
+            saveAndToast(svc, part)
         }
         add("Teilen") {
-            val uri = ScreenshotStore.save(svc, part)
             cancel()
-            if (uri != null) {
-                ScreenshotStore.share(svc, uri)
-            } else {
-                Toast.makeText(svc, "Speichern fehlgeschlagen", Toast.LENGTH_SHORT).show()
+            ScreenshotStore.saveAsync(svc, part, recycle = true) { uri ->
+                if (uri != null) {
+                    ScreenshotStore.share(svc, uri)
+                } else {
+                    Toast.makeText(svc, ScreenshotStore.SAVE_FAILED, Toast.LENGTH_SHORT).show()
+                }
             }
         }
         add("In Zwischenablage") {
-            copyToClipboard(svc, part)
             cancel()
+            copyToClipboard(svc, part)
         }
         add("Zuschneiden/Bearbeiten") {
             cancel()
-            CropOverlay(svc, manager, part).show()
+            CropOverlay(svc, manager, part, source).show()
         }
         add("Text erkennen") {
             cancel()
@@ -277,57 +327,75 @@ object RegionSelect {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-        // Größe der Leiste vorab messen, um sie am Rechteck auszurichten.
-        bar.measure(
-            View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.AT_MOST),
-        )
-        val barW = bar.measuredWidth
-        val barH = bar.measuredHeight
-        val margin = dp(8)
-        params.x = box.left.coerceIn(0, (screenW - barW).coerceAtLeast(0))
-        val below = box.bottom + margin
-        params.y = if (below + barH <= screenH) below else (box.top - margin - barH).coerceAtLeast(0)
+        ).also { ScreenPickWindow.alignToScreen(it) }
+        placeBar(svc, bar, params, ScreenPickWindow.safeArea(svc, manager), box)
         return try {
             manager.addView(bar, params)
             postBar = bar
+            postBarParams = params
             true
         } catch (e: RuntimeException) {
             postBar = null
+            postBarParams = null
             false
         }
+    }
+
+    /** Leiste messen und unter, sonst über das Rechteck legen, immer ganz in die nutzbare Fläche. */
+    private fun placeBar(
+        context: Context,
+        bar: View,
+        params: WindowManager.LayoutParams,
+        area: ScreenPickArea,
+        box: RegionSelectLogic.Box,
+    ) {
+        val margin = (8 * context.resources.displayMetrics.density).toInt()
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec((area.width - 2 * margin).coerceAtLeast(1), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(area.height.coerceAtLeast(1), View.MeasureSpec.AT_MOST),
+        )
+        params.width = bar.measuredWidth
+        params.height = bar.measuredHeight
+        params.x = ScreenPickLogic.menuLeft((box.left + box.right) / 2, bar.measuredWidth, area.right, area.left)
+        params.y = ScreenPickLogic.menuTop(box.top, box.bottom, bar.measuredHeight, area.bottom, margin, area.top)
     }
 
     private fun removePostBar() {
         postBar?.let { v -> wm?.let { runCatching { it.removeView(v) } } }
         postBar = null
+        postBarParams = null
     }
 
     private fun copyToClipboard(context: Context, bitmap: Bitmap) {
-        val ok = runCatching {
-            val file = File(context.cacheDir, "region_clip.png")
-            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "Orbitly Ausschnitt", uri))
-        }.isSuccess
-        Toast.makeText(
-            context,
-            if (ok) "In Zwischenablage kopiert" else "Kopieren fehlgeschlagen",
-            Toast.LENGTH_SHORT,
-        ).show()
+        Thread {
+            val uri = runCatching {
+                val file = File(context.cacheDir, "region_clip.png")
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            }.getOrNull()
+            bitmap.recycle()
+            handler.post {
+                val ok = uri != null && runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "Orbitly Ausschnitt", uri))
+                }.isSuccess
+                Toast.makeText(
+                    context,
+                    if (ok) "In die Zwischenablage kopiert" else "Kopieren fehlgeschlagen, bitte nochmal versuchen",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }.start()
     }
 
     private fun recognizeText(context: Context, manager: WindowManager, bitmap: Bitmap) {
+        Toast.makeText(context, "Text wird erkannt …", Toast.LENGTH_SHORT).show()
         OcrEngine.processUpscaled(
             bitmap,
             onResult = { result ->
+                bitmap.recycle()
                 val text = result.text.trim()
                 if (text.isEmpty()) {
                     Toast.makeText(context, "Kein Text erkannt", Toast.LENGTH_SHORT).show()
@@ -341,16 +409,5 @@ object RegionSelect {
                 OcrEngine.release()
             },
         )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun realScreenSize(manager: WindowManager): Pair<Int, Int> {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val b = manager.maximumWindowMetrics.bounds
-            return b.width() to b.height()
-        }
-        val m = DisplayMetrics()
-        manager.defaultDisplay.getRealMetrics(m)
-        return m.widthPixels to m.heightPixels
     }
 }

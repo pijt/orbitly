@@ -66,6 +66,15 @@ class BatchRenameTest {
     }
 
     @Test
+    fun zusammenfassungSagtWasPassiertOderFehlt() {
+        val names = listOf("a.txt", "b.txt")
+        assertTrue("Noch keine" in BatchRename.summary(BatchRename.preview(names, RenameRule())))
+        assertEquals("2 von 2 werden umbenannt.", BatchRename.summary(BatchRename.preview(names, RenameRule(pattern = "x{n}"))))
+        assertTrue(BatchRename.summary(BatchRename.preview(names, RenameRule(pattern = "x"))).startsWith("2 Namen"))
+        assertTrue("ungültig" in BatchRename.summary(BatchRename.preview(names, RenameRule(search = "(", useRegex = true))))
+    }
+
+    @Test
     fun anwendenMitTausch() {
         val dir = tmp.newFolder("d")
         File(dir, "a.txt").writeText("A")

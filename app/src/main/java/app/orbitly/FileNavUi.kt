@@ -7,11 +7,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.rememberScrollState
@@ -79,25 +81,28 @@ fun rememberFileNavController(start: String): FileNavController = remember { Fil
 private fun FileNavButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(44.dp)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = description; role = Role.Button },
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.titleMedium,
+            style = if (label.length > 1) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+            maxLines = 1,
             color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         )
     }
 }
 
 /**
- * Gemeinsame Navigationsleiste für Ordner: Zurück, Vor, eine Ebene höher, Pfad eintippen (✎),
- * Schnellsprung (⌄: Speicher, Favoriten, Zuletzt besucht) und darunter die Pfadleiste.
+ * Gemeinsame Navigationsleiste für Ordner: Zurück, Vor, eine Ebene höher, „✎ Pfad“ (Pfad eintippen),
+ * „Springen ⌄“ (Speicher, Favoriten, Zuletzt besucht) und darunter die Pfadleiste. Reicht die Breite nicht
+ * (schmales Display, große Schrift), rücken die beiden beschrifteten Knöpfe in eine eigene Zeile.
  * [crumbs] mit Pfad null = Speicher-Übersicht; [onNavigate] erhält dann null.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FileNavBar(
     crumbs: List<FileNavCrumb>,
@@ -118,6 +123,8 @@ fun FileNavBar(
     var editing by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
+    // Ordner gewechselt: ein noch offenes Eingabefeld zeigte sonst den alten Pfad
+    LaunchedEffect(currentPath) { editing = false }
     val places by produceState<List<FmPlace>>(emptyList(), menu) {
         if (menu) value = withContext(Dispatchers.IO) {
             StorageRoots.all(context)
@@ -137,37 +144,41 @@ fun FileNavBar(
     }
 
     Column(modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FileNavButton("◀", "Zurück zum vorigen Ordner", canBack, onBack)
-            FileNavButton("▶", "Vor zum nächsten Ordner", canForward, onForward)
-            FileNavButton("▲", "Zum übergeordneten Ordner", onUp != null, { onUp?.invoke() })
-            Box(Modifier.weight(1f))
-            if (allowTyping) FileNavButton("✎", "Pfad eintippen", true, {
-                text = currentPath
-                editing = !editing
-            })
-            if (showJumps) Box {
-                FileNavButton("⌄", "Schnellsprung", true, { menu = true })
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Springen zu", style = MaterialTheme.typography.labelMedium) }, onClick = {}, enabled = false)
-                    places.forEach { pl ->
-                        DropdownMenuItem(text = { Text(pl.label, maxLines = 1) }, onClick = { menu = false; onNavigate(pl.path) })
-                    }
-                    if (recents.isNotEmpty()) {
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Zuletzt besucht", style = MaterialTheme.typography.labelMedium) }, onClick = {}, enabled = false)
-                        recents.forEach { pl ->
-                            DropdownMenuItem(
-                                text = { Column { Text(pl.label, maxLines = 1); Text(pl.path, style = MaterialTheme.typography.labelSmall, maxLines = 1) } },
-                                onClick = { menu = false; onNavigate(pl.path) },
-                            )
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FileNavButton("◀", "Zurück zum vorigen Ordner", canBack, onBack)
+                FileNavButton("▶", "Vor zum nächsten Ordner", canForward, onForward)
+                FileNavButton("▲", "Zum übergeordneten Ordner", onUp != null, { onUp?.invoke() })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (allowTyping) FileNavButton("✎ Pfad", "Pfad eintippen", true, {
+                    text = currentPath
+                    editing = !editing
+                })
+                if (showJumps) Box {
+                    FileNavButton("Springen ⌄", "Schnellsprung", true, { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Springen zu", style = MaterialTheme.typography.labelMedium) }, onClick = {}, enabled = false)
+                        places.forEach { pl ->
+                            DropdownMenuItem(text = { Text(pl.label, maxLines = 1) }, onClick = { menu = false; onNavigate(pl.path) })
+                        }
+                        if (recents.isNotEmpty()) {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Zuletzt besucht", style = MaterialTheme.typography.labelMedium) }, onClick = {}, enabled = false)
+                            recents.forEach { pl ->
+                                DropdownMenuItem(
+                                    text = { Column { Text(pl.label, maxLines = 1); Text(pl.path, style = MaterialTheme.typography.labelSmall, maxLines = 1) } },
+                                    onClick = { menu = false; onNavigate(pl.path) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
         if (editing) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Feld über die ganze Breite, Knöpfe darunter: nebeneinander blieb auf schmalen Displays kaum Platz zum Tippen
+            Column(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
@@ -175,10 +186,12 @@ fun FileNavBar(
                     label = { Text("Pfad") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { open() }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                TextButton(onClick = open) { Text("Öffnen") }
-                TextButton(onClick = { editing = false }) { Text("Abbrechen") }
+                Row(Modifier.align(Alignment.End)) {
+                    TextButton(onClick = { editing = false }) { Text("Abbrechen") }
+                    TextButton(onClick = open, enabled = text.isNotBlank()) { Text("Öffnen") }
+                }
             }
         } else {
             val scroll = rememberScrollState()
@@ -192,9 +205,10 @@ fun FileNavBar(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .combinedClickable(
                                 onClick = { onNavigate(c.path) },
+                                onLongClickLabel = "Pfad kopieren",
                                 onLongClick = { c.path?.let { copyPathToClipboard(context, it) } },
                             )
                             .padding(horizontal = 10.dp, vertical = 14.dp)

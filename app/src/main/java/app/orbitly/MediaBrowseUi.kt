@@ -1,5 +1,9 @@
 package app.orbitly
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -60,18 +64,27 @@ private fun playBrowsed(ctx: Context, media: List<FileItem>, tapped: FileItem) {
         }
         VideoPlayerActivity.start(ctx, pairs.map { it.second }, idx)
     } catch (e: Exception) {
-        android.widget.Toast.makeText(ctx, "Abspielen nicht möglich: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+        android.widget.Toast.makeText(ctx, "Diese Datei kann nicht abgespielt werden.", android.widget.Toast.LENGTH_LONG).show()
     }
 }
+
+/** Verständlicher Grund, warum ein Ordner nicht gelesen werden kann, mit nächstem Schritt. */
+private fun browseErrorText(path: String): String =
+    if (StorageLogic.needsShizukuOnDevice(path, android.os.Build.VERSION.SDK_INT)) {
+        "Android schützt diesen Ordner. Er lässt sich hier nicht öffnen."
+    } else {
+        "Der Ordner kann nicht gelesen werden. Prüfe in den Android-Einstellungen, ob Orbitly auf alle Dateien zugreifen darf."
+    }
 
 /** „Ordner durchsuchen“: nur navigieren und abspielen, nichts wird zur Bibliothek hinzugefügt oder gespeichert. */
 @Composable
 fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
     val ctx = LocalContext.current
     val volumes = remember { StorageRoots.volumes(ctx) }
-    var path by remember { mutableStateOf(startPath?.let { given -> StorageLogic.normalize(given) } ?: MediaBrowse.startPath(volumes)) }
+    var path by rememberSaveable { mutableStateOf(startPath?.let { given -> StorageLogic.normalize(given) } ?: MediaBrowse.startPath(volumes)) }
     var listing by remember { mutableStateOf(BrowseListing(emptyList(), emptyList())) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val showHidden = remember { MediaFolderFilterStore(ctx).load().showHidden }
     val usage = remember { UsageStore(ctx, "video") }
@@ -81,14 +94,16 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
 
     LaunchedEffect(path) {
         val p = path
+        loading = true
         if (p == null) {
             listing = BrowseListing(volumes.map { FileItem(it.label, it.path, true, 0L, 0L) }, emptyList())
             error = null
         } else {
             val r = withContext(Dispatchers.IO) { LocalFiles.list(p) }
             r.onSuccess { listing = MediaBrowse.listing(it, showHidden); error = null }
-                .onFailure { listing = BrowseListing(emptyList(), emptyList()); error = it.message ?: "Ordner nicht lesbar" }
+                .onFailure { listing = BrowseListing(emptyList(), emptyList()); error = browseErrorText(p) }
         }
+        loading = false
     }
     val nav = rememberFileNavController(path ?: "")
     val scrollMemory = remember { FileNavScrollMemory() }
@@ -125,30 +140,31 @@ fun MediaBrowseScreen(startPath: String? = null, onExit: () -> Unit) {
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-        if (error == null && listing.folders.isEmpty() && listing.media.isEmpty()) {
+        if (loading && listing.folders.isEmpty() && listing.media.isEmpty()) {
+            Text("Ordner wird geladen …", Modifier.padding(16.dp))
+        } else if (error == null && listing.folders.isEmpty() && listing.media.isEmpty()) {
             Text("Keine Ordner oder Medien. Gehe über „Zurück“ oder die Pfadleiste in einen anderen Ordner.", Modifier.padding(16.dp))
         }
-        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
             items(listing.folders, key = { "d:" + it.path }) { f ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(
-                        f.name, style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f).clickable { go(f.path) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-                    )
-                    if (path != null) TextButton(onClick = {
-                        scope.launch {
+                val playFolder: () -> Unit = {
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) { LocalFiles.list(f.path) }
+                        r.onSuccess {
                             countFolder(f.path)
-                            val r = withContext(Dispatchers.IO) { LocalFiles.list(f.path) }
-                            playBrowsedFolder(ctx, r.getOrNull()?.let { MediaBrowse.listing(it, showHidden).media }.orEmpty())
+                            playBrowsedFolder(ctx, MediaBrowse.listing(it, showHidden).media)
+                        }.onFailure {
+                            android.widget.Toast.makeText(ctx, browseErrorText(f.path), android.widget.Toast.LENGTH_LONG).show()
                         }
-                    }) { Text("Ordner abspielen") }
+                    }
                 }
+                MediaFolderRow(name = f.name, detail = null, newLabel = null, onOpen = { go(f.path) }, onPlay = if (path != null) playFolder else null)
                 HorizontalDivider()
             }
             items(listing.media, key = { "f:" + it.path }) { m ->
                 Text(
                     m.name, maxLines = 2,
-                    modifier = Modifier.fillMaxWidth().clickable { countFolder(path); playBrowsed(ctx, listing.media, m) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Abspielen") { countFolder(path); playBrowsed(ctx, listing.media, m) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
                 )
                 HorizontalDivider()
             }

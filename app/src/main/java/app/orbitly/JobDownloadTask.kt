@@ -46,7 +46,7 @@ object DownloadJobs {
     private fun execute(spec: DownloadSpec, ctx: JobContext): JobOutcome {
         validate(spec.url)?.let { return JobOutcome.failed(it) }
         val dir = spec.destDir
-        if (!dir.isDirectory && !dir.mkdirs()) return JobOutcome.failed("Zielordner nicht erstellbar: ${dir.name}")
+        if (!dir.isDirectory && !dir.mkdirs()) return JobOutcome.failed("Der Zielordner „${dir.name}“ konnte nicht angelegt werden. Bitte einen anderen Ordner wählen.")
         val name = FileNaming.unique(safeName(spec.fileName)) { File(dir, it).exists() || File(dir, "$it.part").exists() }
         val target = File(dir, name)
         val tmp = File(dir, "$name.part")
@@ -62,7 +62,7 @@ object DownloadJobs {
             }
             ctx.items(0, 0, name)
             val code = conn.responseCode
-            if (code !in 200..299) return JobOutcome.failed("Der Server antwortet mit Fehler $code")
+            if (code !in 200..299) return JobOutcome.failed(JobErrorText.http(code))
             val total = conn.contentLengthLong.coerceAtLeast(0L)
             var done = 0L
             conn.inputStream.use { ins ->
@@ -78,11 +78,11 @@ object DownloadJobs {
                     }
                 }
             }
-            if (total > 0 && done != total) return JobOutcome.failed("Download unvollständig ($done von $total Bytes)")
-            if (!tmp.renameTo(target)) return JobOutcome.failed("Datei nicht speicherbar: $name")
+            if (total > 0 && done != total) return JobOutcome.failed("Download unvollständig (${ProgressFormat.bytes(done)} von ${ProgressFormat.bytes(total)}). Bitte noch einmal versuchen.")
+            if (!tmp.renameTo(target)) return JobOutcome.failed("„$name“ konnte nicht gespeichert werden. Bitte den Zielordner prüfen.")
             return JobOutcome("Heruntergeladen: $name (${ProgressFormat.bytes(done)})", payload = target.absolutePath)
         } catch (e: IOException) {
-            return JobOutcome.failed("Download fehlgeschlagen: ${e.message ?: e.javaClass.simpleName}")
+            return JobOutcome.failed("Download fehlgeschlagen. ${JobErrorText.describe(e)}")
         } finally {
             conn?.disconnect()
             if (tmp.exists()) tmp.delete()

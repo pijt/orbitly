@@ -105,9 +105,9 @@ object OpenWith {
             )
             start(context, Intent.createChooser(view, null, receiver.intentSender))
         } catch (e: ActivityNotFoundException) {
-            Toast.makeText(context, "Keine App zum Öffnen gefunden", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Keine App gefunden, die diese Datei öffnen kann", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
-            Toast.makeText(context, "Öffnen nicht möglich: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Die Datei lässt sich nicht öffnen. Bitte prüfen, ob sie noch vorhanden ist.", Toast.LENGTH_LONG).show()
         }
     }
 

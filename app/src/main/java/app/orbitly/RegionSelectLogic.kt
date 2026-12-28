@@ -73,6 +73,16 @@ object RegionSelectLogic {
     fun hasMoved(startX: Float, startY: Float, x: Float, y: Float, thresholdPx: Float): Boolean =
         abs(x - startX) >= thresholdPx || abs(y - startY) >= thresholdPx
 
+    /** Lage eines Bildes in einer Ansicht: linke obere Ecke und Maßstab (Bildpixel → Ansicht). */
+    data class Fit(val left: Float, val top: Float, val scale: Float)
+
+    /** Bild mittig und ohne Verzerrung in die Ansicht einpassen; null, wenn eine Seite leer ist. */
+    fun fitInside(bitmapW: Int, bitmapH: Int, viewW: Int, viewH: Int): Fit? {
+        if (bitmapW <= 0 || bitmapH <= 0 || viewW <= 0 || viewH <= 0) return null
+        val scale = min(viewW.toFloat() / bitmapW, viewH.toFloat() / bitmapH)
+        return Fit((viewW - bitmapW * scale) / 2f, (viewH - bitmapH * scale) / 2f, scale)
+    }
+
     private fun gcd(a: Int, b: Int): Int {
         var x = a
         var y = b

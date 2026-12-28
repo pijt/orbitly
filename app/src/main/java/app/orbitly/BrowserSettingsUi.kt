@@ -3,7 +3,8 @@ package app.orbitly
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.DropdownMenu
@@ -20,6 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlin.math.roundToInt
@@ -34,6 +38,7 @@ val BrowserSettingsGroups = listOf(
 )
 
 /** Einstellungen des Browsers auf dem Startscreen. [jumpTo] ist die Id eines Abschnitts aus [BrowserSettingsGroups]. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowserSettingsSection(jumpTo: String? = null) {
     val context = LocalContext.current
@@ -51,6 +56,7 @@ fun BrowserSettingsSection(jumpTo: String? = null) {
             value = BrowserSettings.textZoom.toFloat(),
             onValueChange = { BrowserSettings.updateTextZoom(it.roundToInt()) },
             valueRange = 50f..200f,
+            modifier = Modifier.semantics { contentDescription = "Textgröße in Prozent" },
         )
         ToggleRow("Desktop-Ansicht standardmäßig", BrowserSettings.desktopDefault) {
             BrowserSettings.updateDesktopDefault(it)
@@ -77,8 +83,17 @@ fun BrowserSettingsSection(jumpTo: String? = null) {
                 customText = it
                 if (it.isBlank() || BrowserSettings.isValidSearchTemplate(it.trim())) BrowserSettings.updateCustomSearch(it)
             },
-            label = { Text("Eigene Suchmaschine (https://…/?q=%s, leer = aus)") },
+            label = { Text("Eigene Suchmaschine (optional)") },
             isError = !customValid,
+            supportingText = {
+                Text(
+                    when {
+                        !customValid -> "Noch nicht gespeichert: Die Adresse muss mit https:// beginnen und %s enthalten, z. B. https://suche.example/?q=%s"
+                        customText.isBlank() -> "Suchadresse mit %s an der Stelle des Suchworts. Leer = Auswahl oben."
+                        else -> "Wird statt der Auswahl oben verwendet."
+                    },
+                )
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -119,7 +134,7 @@ fun BrowserSettingsSection(jumpTo: String? = null) {
         OutlinedTextField(
             value = BrowserSettings.translateLang,
             onValueChange = { BrowserSettings.updateTranslateLang(it.trim().lowercase()) },
-            label = { Text("Übersetzen in (Sprachcode, z. B. de, en)") },
+            label = { Text("Übersetzen in (Kürzel, z. B. de, en)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -148,18 +163,18 @@ fun BrowserSettingsSection(jumpTo: String? = null) {
                 dirText = it
                 if (it.isBlank() || DownloadTargetLogic.cleanDir(it) != null) BrowserSettings.updateDownloadDir(it)
             },
-            label = { Text("Download-Ordner (Pfad, leer = Standard)") },
+            label = { Text("Download-Ordner (leer = Standard)") },
             isError = !dirValid,
-            supportingText = if (dirValid) null else ({ Text("Bitte einen absoluten Pfad angeben, z. B. /storage/emulated/0/Download") }),
+            supportingText = if (dirValid) null else ({ Text("Noch nicht gespeichert: Dieser Ordner ist ungültig. Tippe auf „Ordner wählen …“.") }),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { picker = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ordner wählen …") }
             OutlinedButton(onClick = {
                 dirText = ""
                 BrowserSettings.updateDownloadDir("")
-            }) { Text("Standard") }
+            }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Standardordner") }
         }
         ToggleRow("Vor jedem Download fragen", BrowserSettings.askBeforeDownload) {
             BrowserSettings.updateAskBeforeDownload(it)
@@ -186,5 +201,5 @@ fun BrowserSettingsSection(jumpTo: String? = null) {
 
 @Composable
 private fun SectionTitle(title: String) {
-    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
 }

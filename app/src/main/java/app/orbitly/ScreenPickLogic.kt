@@ -50,6 +50,12 @@ object ScreenPickLogic {
     /** Mindestabstand von Abfragen der Bedienungshilfe beim Bewegen. */
     const val QUERY_INTERVAL_MS = 60L
 
+    /** So lange wartet das Loslassen höchstens auf die letzte Antwort der Bedienungshilfe. */
+    const val RELEASE_LOOKUP_MS = 300L
+
+    /** Höchstlänge des erkannten Textes im Hinweis neben dem Finger. */
+    const val HINT_TEXT_MAX = 40
+
     fun clampDwellMs(v: Int): Int = v.coerceIn(DWELL_MIN_MS, DWELL_MAX_MS)
 
     /**
@@ -126,18 +132,57 @@ object ScreenPickLogic {
     fun searchUrl(template: String, text: String): String =
         template.replace("%s", URLEncoder.encode(text.trim().take(200), "UTF-8"))
 
-    /** Obere Kante des Menüs: unter dem Rahmen, sonst darüber, sonst am unteren Rand. */
-    fun menuTop(targetTop: Int, targetBottom: Int, menuHeight: Int, screenHeight: Int, gap: Int): Int {
-        val below = targetBottom + gap
+    /**
+     * Obere Kante des Menüs: unter dem Rahmen, sonst darüber, sonst am unteren Rand.
+     * [minTop] und [screenHeight] begrenzen die nutzbare Fläche (ohne Leisten und Kamera-Ausschnitt).
+     */
+    fun menuTop(
+        targetTop: Int,
+        targetBottom: Int,
+        menuHeight: Int,
+        screenHeight: Int,
+        gap: Int,
+        minTop: Int = 0,
+    ): Int {
+        val below = (targetBottom + gap).coerceAtLeast(minTop)
         if (below + menuHeight <= screenHeight) return below
-        val above = targetTop - gap - menuHeight
-        if (above >= 0) return above
-        return (screenHeight - menuHeight - gap).coerceAtLeast(0)
+        val above = minOf(targetTop, screenHeight) - gap - menuHeight
+        if (above >= minTop) return above
+        return (screenHeight - menuHeight - gap).coerceAtLeast(minTop)
     }
 
-    /** Linke Kante des Menüs: mittig zum Ziel, im Bildschirm gehalten. */
-    fun menuLeft(targetCenterX: Int, menuWidth: Int, screenWidth: Int): Int =
-        (targetCenterX - menuWidth / 2).coerceIn(0, (screenWidth - menuWidth).coerceAtLeast(0))
+    /** Linke Kante des Menüs: mittig zum Ziel, zwischen [minLeft] und [screenWidth] gehalten. */
+    fun menuLeft(targetCenterX: Int, menuWidth: Int, screenWidth: Int, minLeft: Int = 0): Int =
+        (targetCenterX - menuWidth / 2).coerceIn(minLeft, (screenWidth - menuWidth).coerceAtLeast(minLeft))
+
+    /** Verteilt Elemente der Breiten [widths] auf Zeilen, die höchstens [maxWidth] breit sind (Indizes je Zeile). */
+    fun wrapRows(widths: List<Int>, maxWidth: Int, gap: Int): List<List<Int>> {
+        val rows = mutableListOf<MutableList<Int>>()
+        var used = 0
+        widths.forEachIndexed { i, w ->
+            val row = rows.lastOrNull()
+            if (row == null || used + gap + w > maxWidth) {
+                rows.add(mutableListOf(i))
+                used = w
+            } else {
+                row.add(i)
+                used += gap + w
+            }
+        }
+        return rows
+    }
+
+    /** Hinweis neben dem Finger: was gerade erkannt ist und was als Nächstes geht. */
+    fun pointerHint(target: ScreenPickTarget?, dwellReached: Boolean): String = when {
+        dwellReached -> "Weiterziehen, um einen Bereich zu wählen"
+        target == null -> "Kurz halten, dann Bereich ziehen"
+        target.kind == ScreenPickKind.IMAGE -> "Bild – loslassen für das Menü"
+        else -> {
+            val t = target.text.replace(Regex("\\s+"), " ").trim()
+            val short = if (t.length > HINT_TEXT_MAX) t.take(HINT_TEXT_MAX).trimEnd() + "…" else t
+            "Text „$short“ – loslassen für das Menü"
+        }
+    }
 }
 
 /**
@@ -170,7 +215,7 @@ class ScreenPickMachine(
     var dwellReached: Boolean = false
         private set
 
-    /** true, wenn der letzte [move] den Ruhepunkt verschoben hat: Warte-Timer neu starten. */
+    /** true, wenn der letzte [move] den Ruhepunkt verschoben hat oder das Ziel verloren ging: Warte-Timer neu starten. */
     var restMoved: Boolean = false
         private set
 
@@ -215,6 +260,12 @@ class ScreenPickMachine(
             restMoved = true
         }
         val changed = hit != target
+        if (target != null && hit == null) {
+            // Ziel verlassen: Ab hier beginnt das Warten, auch wenn der Finger kaum weiterwandert.
+            restX = newX
+            restY = newY
+            restMoved = true
+        }
         target = hit
         return if (changed) ScreenPickEffect.TARGET_CHANGED else ScreenPickEffect.NONE
     }

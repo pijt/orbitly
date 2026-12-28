@@ -135,6 +135,14 @@ object FileProps {
     /** „rwx“-Darstellung für den aktuellen Benutzer, nicht Vorhandenes als „-“. */
     fun permissionText(d: FileDetails): String = d.permsText ?: (if (d.canRead) "r" else "-") + (if (d.canWrite) "w" else "-") + (if (d.canExecute) "x" else "-")
 
+    /** Zugriff in Worten; bei Shizuku-Pfaden die Rechte des Systems, weil sie nicht für diese App gelten. */
+    fun accessText(d: FileDetails): String = d.permsText ?: when {
+        d.canRead && d.canWrite -> "Lesen und ändern"
+        d.canRead -> "Nur lesen"
+        d.canWrite -> "Nur ändern"
+        else -> "Kein Zugriff"
+    }
+
     fun formatSize(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
         val units = arrayOf("KB", "MB", "GB", "TB")

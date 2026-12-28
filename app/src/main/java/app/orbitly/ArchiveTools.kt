@@ -80,7 +80,7 @@ internal class ExtractSession(private val opts: ExtractOptions) {
         val missing = ArrayList<File>()
         var d: File? = dir
         while (d != null && !d.exists()) { missing.add(d); d = d.parentFile }
-        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) throw ArchiveException("Ordner nicht anlegbar: ${dir.path}")
+        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) throw ArchiveException("Der Ordner „${dir.name}“ konnte nicht angelegt werden.")
         // zuerst die äußersten Ordner merken, Rollback löscht rückwärts (innen zuerst)
         createdDirs.addAll(missing.reversed())
     }
@@ -100,8 +100,8 @@ internal class ExtractSession(private val opts: ExtractOptions) {
         val tmp = File(t.parentFile, t.name + ".part")
         try {
             tmp.outputStream().buffered().use(copy)
-            if (t.exists() && !t.delete()) throw ArchiveException("Vorhandene Datei nicht ersetzbar: ${t.name}")
-            if (!tmp.renameTo(t)) throw ArchiveException("Datei nicht anlegbar: ${t.name}")
+            if (t.exists() && !t.delete()) throw ArchiveException("Die vorhandene Datei „${t.name}“ lässt sich nicht ersetzen.")
+            if (!tmp.renameTo(t)) throw ArchiveException("Die Datei „${t.name}“ konnte nicht angelegt werden.")
             createdFiles.add(t)
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -160,7 +160,7 @@ object ArchiveTools {
             Kind.ZIP -> listZip(file)
             Kind.TAR, Kind.TAR_GZ -> listTar(file)
             Kind.GZ -> listOf(ArchiveEntry(gzOutputName(file), gzUncompressedSizeHint(file), false, file.lastModified()))
-            Kind.UNKNOWN -> throw ArchiveException("Unbekanntes Archivformat: ${file.name}")
+            Kind.UNKNOWN -> throw ArchiveException("„${file.name}“ ist kein unterstütztes Archiv. Möglich sind ZIP, TAR, TAR.GZ und GZ.")
         }
     } catch (t: Throwable) {
         throw ArchiveErrors.wrap(t, file.name)
@@ -233,8 +233,8 @@ object ArchiveTools {
                     }
                 }
             }
-            if (targetAbs.exists() && !targetAbs.delete()) throw ArchiveException("Vorhandene Datei nicht ersetzbar: ${targetAbs.name}")
-            if (!tmp.renameTo(targetAbs)) throw ArchiveException("ZIP-Datei nicht anlegbar: ${targetAbs.name}")
+            if (targetAbs.exists() && !targetAbs.delete()) throw ArchiveException("Die vorhandene Datei „${targetAbs.name}“ lässt sich nicht ersetzen.")
+            if (!tmp.renameTo(targetAbs)) throw ArchiveException("Die ZIP-Datei „${targetAbs.name}“ konnte nicht angelegt werden.")
             progress?.invoke(done, total, "")
         } catch (t: Throwable) {
             throw ArchiveErrors.wrap(t, target.name)
@@ -264,7 +264,7 @@ object ArchiveTools {
             Kind.ZIP -> extractZip(file, destDir, options, progress)
             Kind.TAR, Kind.TAR_GZ -> extractTar(file, destDir, options, progress)
             Kind.GZ -> listOf(extractGz(file, destDir, options, progress))
-            Kind.UNKNOWN -> throw ArchiveException("Unbekanntes Archivformat: ${file.name}")
+            Kind.UNKNOWN -> throw ArchiveException("„${file.name}“ ist kein unterstütztes Archiv. Möglich sind ZIP, TAR, TAR.GZ und GZ.")
         }
 
     /**
@@ -280,8 +280,8 @@ object ArchiveTools {
         return when (detect(file)) {
             Kind.ZIP -> extractZipFiltered(file, destDir, options, progress, filter)
             Kind.TAR, Kind.TAR_GZ -> extractTarFiltered(file, destDir, options, progress, filter)
-            Kind.GZ -> throw ArchiveException("Teil-Entpacken gilt nicht für einzelne .gz-Dateien")
-            Kind.UNKNOWN -> throw ArchiveException("Unbekanntes Archivformat: ${file.name}")
+            Kind.GZ -> throw ArchiveException("Eine .gz-Datei enthält nur eine Datei und lässt sich nur ganz entpacken.")
+            Kind.UNKNOWN -> throw ArchiveException("„${file.name}“ ist kein unterstütztes Archiv. Möglich sind ZIP, TAR, TAR.GZ und GZ.")
         }
     }
 
@@ -549,7 +549,7 @@ object ArchiveTools {
             val buf = ByteArray(BUF)
             while (remaining > 0) {
                 val n = ins.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                if (n < 0) throw ArchiveException("TAR-Archiv ist abgeschnitten")
+                if (n < 0) throw ArchiveException("Das Archiv ist unvollständig (abgeschnitten).")
                 out.write(buf, 0, n)
                 remaining -= n
                 onBytes(n)
@@ -557,9 +557,9 @@ object ArchiveTools {
         }
 
         private fun readString(size: Long): String {
-            if (size > 1_000_000) throw ArchiveException("TAR-Kopfdaten zu groß")
+            if (size > 1_000_000) throw ArchiveException("Das Archiv ist beschädigt.")
             val b = ByteArray(size.toInt())
-            if (!readFully(ins, b)) throw ArchiveException("TAR-Archiv ist abgeschnitten")
+            if (!readFully(ins, b)) throw ArchiveException("Das Archiv ist unvollständig (abgeschnitten).")
             skipFully(padFor(size))
             val end = b.indexOf(0.toByte()).let { if (it < 0) b.size else it }
             return String(b, 0, end, Charsets.UTF_8)
@@ -615,7 +615,7 @@ object ArchiveTools {
                     return v
                 }
                 val s = String(b, off, len, Charsets.US_ASCII).trim { it == ' ' || it == '\u0000' }
-                return if (s.isEmpty()) 0L else s.toLongOrNull(8) ?: throw ArchiveException("Ungültiger TAR-Kopf")
+                return if (s.isEmpty()) 0L else s.toLongOrNull(8) ?: throw ArchiveException("Das Archiv ist beschädigt.")
             }
         }
     }

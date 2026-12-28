@@ -73,6 +73,7 @@ class BurstScreenshot private constructor(
             pending++
             saver.execute {
                 val name = RecordingLogic.burstName(startedAt, index, count)
+                // save wirft nicht; sonst bliebe die Serie (und der Button unsichtbar) hängen.
                 val uri = ScreenshotStore.save(context, bitmap, name)
                 bitmap.recycle()
                 main.post {

@@ -111,11 +111,14 @@ fun FileHome(
             Text("Wird geladen …", style = MaterialTheme.typography.bodySmall)
             return@Column
         }
+        if (sections.values.none { it }) {
+            Text("Alle Abschnitte der Startseite sind ausgeschaltet. In den Einstellungen unter „Dateien“ lassen sie sich wieder einschalten.")
+        }
         if (sections.getValue(FmHomeSection.FAVORITES)) {
             HomeHeading(FmHomeSection.FAVORITES.label)
             if (d.favorites.isEmpty()) {
                 Text(
-                    "Noch keine Favoriten. Im Menü „Orte“ lässt sich der aktuelle Ordner als Lesezeichen speichern.",
+                    "Noch keine Favoriten. So geht es: bei einem Ordner auf „⋮“ tippen, dann „Als Lesezeichen speichern“.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -148,6 +151,7 @@ fun FileHome(
         }
         if (sections.getValue(FmHomeSection.QUICK)) {
             HomeHeading(FmHomeSection.QUICK.label)
+            if (d.quick.isEmpty()) Text("Keine Standardordner gefunden.", style = MaterialTheme.typography.bodySmall)
             d.quick.forEach { r ->
                 HomeRow(r.label, null, "Schnellzugriff ${r.label}") { onOpenFolder(r) }
             }

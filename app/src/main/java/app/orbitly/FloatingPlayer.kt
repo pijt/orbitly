@@ -9,13 +9,17 @@ import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -60,9 +64,15 @@ object FloatingPlayerLogic {
             y.coerceIn(0, max(0, screenH - h)),
         )
 
-    /** Mindestgröße (Breite, Höhe) für das Ändern der Größe. */
+    /** Höhe jeder Bedienzeile (Kopfzeile, Suchleiste, Knöpfe) in dp: sicher zu treffen. */
+    const val ROW_DP = 48
+
+    /** Höhe aller Bedienzeilen zusammen in dp. */
+    const val CHROME_DP = 3 * ROW_DP
+
+    /** Mindestgröße (Breite, Höhe): Kopfzeile bleibt lesbar, und über den Bedienzeilen bleibt Platz fürs Bild. */
     fun minSize(density: Float): Size =
-        Size((160 * density).roundToInt(), (120 * density).roundToInt())
+        Size((240 * density).roundToInt(), ((CHROME_DP + 96) * density).roundToInt())
 
     /** Beschriftung der Wiedergabe-Schaltfläche. */
     fun playLabel(isPlaying: Boolean): String = if (isPlaying) "Pause" else "Abspielen"
@@ -250,10 +260,10 @@ object FloatingPlayer {
         wm = manager
         val dm = app.resources.displayMetrics
         val d = dm.density
-        val headerPx = (36 * d).roundToInt()
-        val seekPx = (24 * d).roundToInt()
-        val btnRowPx = (32 * d).roundToInt()
-        val bottomPx = seekPx + 2 * btnRowPx
+        val headerPx = (FloatingPlayerLogic.ROW_DP * d).roundToInt()
+        val seekPx = headerPx
+        val btnRowPx = headerPx
+        val bottomPx = seekPx + btnRowPx
         val chromePx = headerPx + bottomPx
         val min = FloatingPlayerLogic.minSize(d)
         val size = FloatingPlayerLogic.initialSize(
@@ -333,7 +343,9 @@ object FloatingPlayer {
             setTextColor(Color.WHITE)
             textSize = 13f
             gravity = Gravity.CENTER
-            setBackgroundColor(0x99000000.toInt())
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding((12 * d).roundToInt(), (8 * d).roundToInt(), (12 * d).roundToInt(), (8 * d).roundToInt())
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
         root.addView(
@@ -344,8 +356,17 @@ object FloatingPlayer {
             },
         )
 
-        fun button(text: String, onClick: (TextView) -> Unit) = TextView(app).apply {
+        fun button(text: String, desc: String? = null, onClick: (TextView) -> Unit) = TextView(app).apply {
             this.text = text
+            contentDescription = desc
+            minWidth = (FloatingPlayerLogic.ROW_DP * d).roundToInt()
+            maxLines = 1
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.Button"
+                }
+            }
             setTextColor(Color.WHITE)
             textSize = 13f
             gravity = Gravity.CENTER
@@ -354,16 +375,19 @@ object FloatingPlayer {
         }
 
         val playBtn = button(FloatingPlayerLogic.playLabel(true)) {
-            if (exo.isPlaying) exo.pause() else exo.play()
+            PlayerPlayPause.toggle(exo)
         }
         val header = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(0xCC202020.toInt())
-            addView(playBtn)
-            addView(button("Vollbild") { toFullscreen(app) })
-            addView(View(app), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(button("Schließen") { close() })
+            // Gleich breite Knöpfe, Schrift passt sich an: „Schließen“ bleibt auch im kleinsten Fenster sichtbar.
+            val maxText = (13 * app.resources.configuration.fontScale).roundToInt().coerceIn(13, 26)
+            for (b in listOf(playBtn, button("Vollbild") { toFullscreen(app) }, button("Schließen") { close() })) {
+                b.setPadding((4 * d).roundToInt(), 0, (4 * d).roundToInt(), 0)
+                b.setAutoSizeTextTypeUniformWithConfiguration(9, maxText, 1, TypedValue.COMPLEX_UNIT_DIP)
+                addView(b, LinearLayout.LayoutParams(0, -1, 1f))
+            }
         }
         root.addView(header, FrameLayout.LayoutParams(-1, headerPx, Gravity.TOP))
 
@@ -379,11 +403,14 @@ object FloatingPlayer {
         var dragging = false
         val seek = SeekBar(app).apply {
             max = 1000
+            contentDescription = "Zeitleiste"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                     posText.text = FloatingPlayerLogic.formatTime(FloatingPlayerLogic.positionFromProgress(progress, dur))
+                    // TalkBack und Tastatur ändern den Wert, ohne zu ziehen: dann gleich springen.
+                    if (!dragging && dur > 0) exo.seekTo(FloatingPlayerLogic.positionFromProgress(progress, dur))
                 }
                 override fun onStartTrackingTouch(sb: SeekBar) { dragging = true }
                 override fun onStopTrackingTouch(sb: SeekBar) {
@@ -397,16 +424,17 @@ object FloatingPlayer {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(posText)
-            addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(seek, LinearLayout.LayoutParams(0, -1, 1f))
             addView(durText)
         }
 
         // Tempo, Ton, Tonspur, Seitenverhältnis
-        val speedBtn = button(FloatingPlayerLogic.speedLabel(speed)) {
+        val speedBtn = button(FloatingPlayerLogic.speedLabel(speed), "Tempo " + FloatingPlayerLogic.speedLabel(speed)) {
             speed = FloatingPlayerLogic.nextSpeed(speed)
             exo.playbackParameters = PlaybackParameters(speed)
             FloatingPlayerPrefs.saveSpeed(app, speed)
             it.text = FloatingPlayerLogic.speedLabel(speed)
+            it.contentDescription = "Tempo " + FloatingPlayerLogic.speedLabel(speed)
         }
         val muteBtn = button(FloatingPlayerLogic.muteLabel(muted)) {
             muted = !muted
@@ -414,19 +442,13 @@ object FloatingPlayer {
             FloatingPlayerPrefs.saveMuted(app, muted)
             it.text = FloatingPlayerLogic.muteLabel(muted)
         }
-        val trackBtn = button("Tonspur") { cycleAudioTrack(exo) }
-        val aspectBtn = button(aspect.label) {
+        val trackBtn = button("Tonspur", "Tonspur wechseln") { cycleAudioTrack(app, exo) }
+        val aspectBtn = button(aspect.label, "Bildgröße: " + aspect.label) {
             aspect = FloatingPlayerLogic.nextAspect(aspect)
             view.resizeMode = modeFor(aspect)
             FloatingPlayerPrefs.saveAspect(app, aspect.name)
             it.text = aspect.label
-        }
-        val btnRow = LinearLayout(app).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            for (b in listOf(speedBtn, muteBtn, trackBtn, aspectBtn)) {
-                addView(b, LinearLayout.LayoutParams(0, -1, 1f))
-            }
+            it.contentDescription = "Bildgröße: " + aspect.label
         }
 
         // Sprung ±10 s, Playlist vor/zurück, Untertitel an/aus
@@ -438,20 +460,20 @@ object FloatingPlayer {
             view.subtitleView?.visibility = if (subsOn) View.VISIBLE else View.GONE
         }
         applySubs()
-        val prevBtn = button("⏮") {
+        val prevBtn = button("⏮", "Vorheriger Titel") {
             FloatingPlayerLogic.playlistTarget(exo.currentMediaItemIndex, exo.mediaItemCount, -1)
                 ?.let {
                     exo.seekTo(it, 0L)
                     if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
                 }
         }
-        val backBtn = button("−10 s") {
+        val backBtn = button("−10 s", PlayerHudLogic.jumpDescription(seconds = 10, forward = false)) {
             exo.seekTo(FloatingPlayerLogic.seekTarget(exo.currentPosition, -FloatingPlayerLogic.SKIP_MS, exo.duration.takeIf { d -> d != C.TIME_UNSET } ?: 0L))
         }
-        val fwdBtn = button("+10 s") {
+        val fwdBtn = button("+10 s", PlayerHudLogic.jumpDescription(seconds = 10, forward = true)) {
             exo.seekTo(FloatingPlayerLogic.seekTarget(exo.currentPosition, FloatingPlayerLogic.SKIP_MS, exo.duration.takeIf { d -> d != C.TIME_UNSET } ?: 0L))
         }
-        val nextBtn = button("⏭") {
+        val nextBtn = button("⏭", "Nächster Titel") {
             FloatingPlayerLogic.playlistTarget(exo.currentMediaItemIndex, exo.mediaItemCount, 1)
                 ?.let {
                     exo.seekTo(it, 0L)
@@ -464,36 +486,57 @@ object FloatingPlayer {
             applySubs()
             it.text = FloatingPlayerLogic.subtitleLabel(subsOn)
         }
-        val btnRow2 = LinearLayout(app).apply {
+        // Eine seitlich verschiebbare Zeile: jeder Knopf bleibt groß genug und seine Beschriftung vollständig.
+        val btnRow = LinearLayout(app).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            for (b in listOf(prevBtn, backBtn, fwdBtn, nextBtn, subBtn)) {
-                addView(b, LinearLayout.LayoutParams(0, -1, 1f))
+            for (b in listOf(backBtn, fwdBtn, prevBtn, nextBtn, subBtn, muteBtn, speedBtn, trackBtn, aspectBtn)) {
+                addView(b, LinearLayout.LayoutParams(-2, -1))
             }
+        }
+        val btnScroll = HorizontalScrollView(app).apply {
+            isFillViewport = true
+            isScrollbarFadingEnabled = false
+            addView(btnRow, FrameLayout.LayoutParams(-2, -1))
         }
         val bottom = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xCC202020.toInt())
             addView(seekRow, LinearLayout.LayoutParams(-1, seekPx))
-            addView(btnRow, LinearLayout.LayoutParams(-1, btnRowPx))
-            addView(btnRow2, LinearLayout.LayoutParams(-1, btnRowPx))
+            addView(btnScroll, LinearLayout.LayoutParams(-1, btnRowPx))
         }
         root.addView(bottom, FrameLayout.LayoutParams(-1, bottomPx, Gravity.BOTTOM))
 
-        exo.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playBtn.text = FloatingPlayerLogic.playLabel(isPlaying)
+        fun showPlayState() {
+            val label = FloatingPlayerLogic.playLabel(PlayerPlayPause.showsPause(exo))
+            if (playBtn.text.toString() != label) playBtn.text = label
+        }
+        /** Vor/Zurück ausgrauen, wenn es in der Liste dort nichts gibt. */
+        fun showListState() {
+            for ((b, delta) in listOf(prevBtn to -1, nextBtn to 1)) {
+                val on = FloatingPlayerLogic.playlistTarget(exo.currentMediaItemIndex, exo.mediaItemCount, delta) != null
+                b.isEnabled = on
+                b.alpha = if (on) 1f else 0.4f
             }
+        }
+        showListState()
+
+        exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { showPlayState() }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { showPlayState() }
             override fun onPlayerError(error: PlaybackException) {
-                errorText.text = FloatingPlayerLogic.errorText(error.errorCode)
+                errorText.text = FloatingPlayerLogic.errorText(error.errorCode) + ".\n" + PlayerErrorAdvice.advice(error.errorCode)
                 errorText.visibility = View.VISIBLE
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 errorText.visibility = View.GONE
+                showListState()
                 FloatingPlayerPrefs.saveLastIndex(app, exo.currentMediaItemIndex)
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) pendingResume = true
             }
             override fun onPlaybackStateChanged(state: Int) {
+                showPlayState()
+                if (state == Player.STATE_READY) errorText.visibility = View.GONE
                 if (state == Player.STATE_READY && pendingResume) {
                     pendingResume = false
                     val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
@@ -583,15 +626,22 @@ object FloatingPlayer {
     }
 
     /** Schaltet auf die nächste Audiospur (zyklisch). */
-    private fun cycleAudioTrack(exo: ExoPlayer) {
+    private fun cycleAudioTrack(context: Context, exo: ExoPlayer) {
         val groups = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.isSupported }
-        if (groups.size < 2) return
+        if (groups.size < 2) {
+            val text = if (groups.isEmpty()) "Keine abspielbare Tonspur vorhanden" else "Es gibt nur eine Tonspur"
+            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            return
+        }
         val current = groups.indexOfFirst { it.isSelected }
         val next = FloatingPlayerLogic.nextIndex(current, groups.size)
         if (next < 0) return
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setOverrideForType(TrackSelectionOverride(groups[next].mediaTrackGroup, 0))
             .build()
+        val f = groups[next].getTrackFormat(0)
+        val name = SubtitleSupport.trackLabel(f.label, f.language, null, f.channelCount, next + 1)
+        Toast.makeText(context, "Tonspur ${next + 1} von ${groups.size}: $name", Toast.LENGTH_SHORT).show()
     }
 
     /** Schließt das Overlay und gibt den Player frei. */

@@ -1,5 +1,15 @@
 package app.orbitly
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import android.content.Context
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,7 +66,7 @@ internal fun playPlaylist(context: Context, items: List<FileItem>, index: Int) {
         val uris = items.map { FileProvider.getUriForFile(context, "${context.packageName}.files", File(it.path)) }
         VideoPlayerActivity.start(context, uris, index.coerceIn(0, items.size - 1))
     } catch (e: Exception) {
-        Toast.makeText(context, "Abspielen nicht möglich: ${e.message}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Die Liste kann nicht abgespielt werden. Prüfe, ob alle Dateien noch vorhanden sind.", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -67,6 +77,7 @@ internal fun playlistItemOf(path: String): FileItem? {
 }
 
 /** Wiedergabeliste als Vollbild-Dialog: sortieren, umordnen, Einträge aus der Liste nehmen, ab Eintrag abspielen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -83,6 +94,19 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
     var renaming by remember { mutableStateOf<SavedPlaylist?>(null) }
     var renameError by remember { mutableStateOf<String?>(null) }
     var currentName by remember { mutableStateOf("Wiedergabeliste") }
+
+    var replacing by remember { mutableStateOf<Pair<String, String>?>(null) } // vorhandener Name, Eingabe
+
+    fun saveAs(name: String) {
+        val err = store.save(name, entries.map { it.path })
+        saveError = err
+        if (err == null) {
+            currentName = PlaylistStoreLogic.cleanName(name) ?: currentName
+            saved = store.load()
+            showSave = false
+            Toast.makeText(context, "Liste gespeichert.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun setPaths(paths: List<String>, skipped: Int) {
         val found = paths.mapNotNull(::playlistItemOf)
@@ -104,7 +128,7 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
                 }
                 "Liste exportiert."
             } catch (e: Exception) {
-                "Exportieren fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}"
+                "Exportieren fehlgeschlagen. Wähle einen anderen Speicherort und versuche es erneut."
             }
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
@@ -118,7 +142,7 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
                 val r = PlaylistStoreLogic.parseM3u(text)
                 setPaths(r.paths, r.skipped)
             } catch (e: Exception) {
-                Toast.makeText(context, "Importieren fehlgeschlagen: ${e.message ?: "unbekannter Fehler"}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Importieren fehlgeschlagen. Die Datei kann nicht gelesen werden.", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -142,49 +166,54 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.statusBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Wiedergabeliste (${entries.size})", style = MaterialTheme.typography.titleLarge)
+                Text("Wiedergabeliste (${entries.size})", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = { playPlaylist(context, entries, 0) }, enabled = entries.isNotEmpty()) {
                         Text("Abspielen")
                     }
                     OutlinedButton(onClick = onDismiss) { Text("Schließen") }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { saveError = null; showSave = true }, enabled = entries.isNotEmpty()) { Text("Speichern") }
-                    OutlinedButton(onClick = { saved = store.load(); showManager = true }) { Text("Gespeicherte Listen") }
-                    OutlinedButton(
-                        onClick = { exporter.launch(PlaylistStoreLogic.exportFileName(currentName)) },
-                        enabled = entries.isNotEmpty(),
-                    ) { Text("Als m3u8 exportieren") }
-                    OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("m3u/m3u8 importieren") }
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlaylistKey.values().forEach { k ->
-                        FilterChip(
-                            selected = key == k,
-                            onClick = { key = k; applySort(k, ascending) },
-                            label = { Text(k.label) },
-                        )
+                LazyColumn(Modifier.weight(1f), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+                    // Bedienzeilen scrollen mit, damit im Querformat und bei großer Schrift Platz für die Liste bleibt.
+                    item(key = "bedienung") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { saveError = null; showSave = true }, enabled = entries.isNotEmpty()) { Text("Speichern") }
+                                OutlinedButton(onClick = { saved = store.load(); showManager = true }) { Text("Gespeicherte Listen") }
+                                OutlinedButton(
+                                    onClick = { exporter.launch(PlaylistStoreLogic.exportFileName(currentName)) },
+                                    enabled = entries.isNotEmpty(),
+                                ) { Text("Als m3u8 exportieren") }
+                                OutlinedButton(onClick = { importer.launch(arrayOf("*/*")) }) { Text("m3u/m3u8 importieren") }
+                            }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PlaylistKey.values().forEach { k ->
+                                    FilterChip(
+                                        selected = key == k,
+                                        onClick = { key = k; applySort(k, ascending) },
+                                        label = { Text(k.label) },
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(
+                                    selected = ascending,
+                                    onClick = { ascending = true; key?.let { applySort(it, true) } },
+                                    label = { Text("Aufsteigend") },
+                                )
+                                FilterChip(
+                                    selected = !ascending,
+                                    onClick = { ascending = false; key?.let { applySort(it, false) } },
+                                    label = { Text("Absteigend") },
+                                )
+                            }
+                            if (entries.isEmpty()) Text("Die Liste ist leer. Über „Gespeicherte Listen“ oder „m3u/m3u8 importieren“ kannst du eine laden.")
+                        }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(
-                        selected = ascending,
-                        onClick = { ascending = true; key?.let { applySort(it, true) } },
-                        label = { Text("Aufsteigend") },
-                    )
-                    FilterChip(
-                        selected = !ascending,
-                        onClick = { ascending = false; key?.let { applySort(it, false) } },
-                        label = { Text("Absteigend") },
-                    )
-                }
-                if (entries.isEmpty()) Text("Die Liste ist leer.")
-                LazyColumn(Modifier.weight(1f)) {
-                    itemsIndexed(entries, key = { _, e -> e.path }) { index, item ->
+                    itemsIndexed(entries, key = { i, e -> "$i:" + e.path }) { index, item ->
                         val row = remember(item, metaTick) { rowOf(item) }
                         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Column(Modifier.fillMaxWidth().clickable { playPlaylist(context, entries, index) }) {
+                            Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Ab hier abspielen") { playPlaylist(context, entries, index) }.heightIn(min = 48.dp)) {
                                 Text("${index + 1}. ${item.name}", style = MaterialTheme.typography.bodyLarge)
                                 Text(
                                     listOfNotNull(
@@ -198,16 +227,21 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
-                            Row {
+                            FlowRow {
                                 TextButton(
                                     onClick = { entries = MediaPlaylistLogic.move(entries, index, -1) },
                                     enabled = index > 0,
+                                    modifier = Modifier.semantics { contentDescription = "Nach oben: ${item.name}" },
                                 ) { Text("Nach oben") }
                                 TextButton(
                                     onClick = { entries = MediaPlaylistLogic.move(entries, index, 1) },
                                     enabled = index < entries.size - 1,
+                                    modifier = Modifier.semantics { contentDescription = "Nach unten: ${item.name}" },
                                 ) { Text("Nach unten") }
-                                TextButton(onClick = { entries = MediaPlaylistLogic.remove(entries, index) }) {
+                                TextButton(
+                                    onClick = { entries = MediaPlaylistLogic.remove(entries, index) },
+                                    modifier = Modifier.semantics { contentDescription = "Aus Liste entfernen: ${item.name}" },
+                                ) {
                                     Text("Aus Liste entfernen")
                                 }
                             }
@@ -224,17 +258,21 @@ fun MediaPlaylistDialog(initial: List<FileItem>, onDismiss: () -> Unit) {
         initial = currentName,
         error = saveError,
         onConfirm = { n ->
-            val err = store.save(n, entries.map { it.path })
-            saveError = err
-            if (err == null) {
-                currentName = PlaylistStoreLogic.cleanName(n) ?: currentName
-                saved = store.load()
-                showSave = false
-                Toast.makeText(context, "Liste gespeichert.", Toast.LENGTH_SHORT).show()
-            }
+            val clean = PlaylistStoreLogic.cleanName(n)
+            val existing = store.load().firstOrNull { it.name.equals(clean, ignoreCase = true) }
+            if (existing != null) replacing = existing.name to n else saveAs(n)
         },
         onDismiss = { showSave = false },
     )
+    replacing?.let { (existingName, typed) ->
+        AlertDialog(
+            onDismissRequest = { replacing = null },
+            title = { Text("Liste ersetzen?") },
+            text = { Text("„$existingName“ gibt es schon. Der bisherige Inhalt der Liste wird ersetzt. Die Mediendateien bleiben erhalten.") },
+            confirmButton = { TextButton(onClick = { replacing = null; saveAs(typed) }) { Text("Ersetzen") } },
+            dismissButton = { TextButton(onClick = { replacing = null }) { Text("Abbrechen") } },
+        )
+    }
     if (showManager) PlaylistManagerDialog(
         lists = saved,
         onLoad = { l -> currentName = l.name; setPaths(l.paths, skipped = 0); showManager = false },

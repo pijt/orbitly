@@ -36,6 +36,7 @@ data class RenamePreview(
 
 object BatchRename {
     private val token = Regex("\\{(name|n|date)(?::([^}]*))?\\}")
+    private const val REGEX_PROBLEM = "Ungültiger regulärer Ausdruck"
     private const val ILLEGAL = "/\u0000"
 
     fun newName(
@@ -102,7 +103,7 @@ object BatchRename {
             runCatching { Regex(rule.search) }.isFailure
         return results.map { (old, new) ->
             val problem = when {
-                regexBad -> "Ungültiger regulärer Ausdruck"
+                regexBad -> REGEX_PROBLEM
                 new.isBlank() -> "Name ist leer"
                 new == "." || new == ".." -> "Ungültiger Name"
                 new.any { it in ILLEGAL } -> "Ungültiges Zeichen"
@@ -112,6 +113,19 @@ object BatchRename {
                 else -> null
             }
             RenamePreview(old, new, problem)
+        }
+    }
+
+    /** Eine Zeile über der Vorschau: wie viele umbenannt werden bzw. was noch im Weg steht. */
+    fun summary(previews: List<RenamePreview>): String {
+        val changed = previews.filter { it.changed }
+        val bad = changed.count { it.problem != null }
+        return when {
+            previews.any { it.problem == REGEX_PROBLEM } -> "Der reguläre Ausdruck im Suchfeld ist ungültig."
+            changed.isEmpty() -> "Noch keine Änderung. Bitte Muster, Suchen oder Schreibung anpassen."
+            bad == 1 -> "1 Name geht so nicht. Bitte die Eingaben anpassen."
+            bad > 1 -> "$bad Namen gehen so nicht. Bitte die Eingaben anpassen."
+            else -> "${changed.size} von ${previews.size} werden umbenannt."
         }
     }
 

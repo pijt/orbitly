@@ -12,7 +12,6 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -77,6 +76,7 @@ class TextResultOverlay(
             text = title
             setTextColor(Color.BLACK)
             textSize = 16f
+            isAccessibilityHeading = true
             setTypeface(typeface, Typeface.BOLD)
         }
         panel.addView(titleView)
@@ -114,20 +114,20 @@ class TextResultOverlay(
         }
         actions.add("Schließen" to { dismiss() })
 
-        actions.chunked(3).forEach { chunk ->
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            chunk.forEach { (label, onClick) ->
-                val button = Button(context).apply {
+        // Umbruch nach Platz: lange Beschriftungen bleiben auch schmal und mit großer Schrift ganz lesbar.
+        val buttons = ScreenPickFlowLayout(context, dp(4))
+        actions.forEach { (label, onClick) ->
+            buttons.addView(
+                Button(context).apply {
                     text = label
                     isAllCaps = false
                     minHeight = dp(48)
                     minimumHeight = dp(48)
                     setOnClickListener { onClick() }
-                }
-                row.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            panel.addView(row)
+                },
+            )
         }
+        panel.addView(buttons)
 
         val params = WindowManager.LayoutParams(
             min((metrics.widthPixels * 0.92f).toInt(), dp(480)),
@@ -192,12 +192,20 @@ class TextResultOverlay(
 }
 
 /** Panel, das die Zurück-Taste abfängt (Fenster ist fokussierbar). */
-private class BackAwarePanel(context: Context) : LinearLayout(context) {
+internal class BackAwarePanel(context: Context) : LinearLayout(context) {
     var onBack: (() -> Unit)? = null
+
+    /** Drehung oder andere Änderung der Anzeige. */
+    var onConfigChanged: (() -> Unit)? = null
 
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        onConfigChanged?.invoke()
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {

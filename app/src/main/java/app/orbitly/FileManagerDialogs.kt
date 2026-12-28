@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,9 +39,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.take
@@ -49,6 +57,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Eigenschaften (Paket 13): Details und Prüfsummen (MD5, SHA-1, SHA-256). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilePropsDialog(item: FileItem, shizuku: Boolean = false, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -77,15 +86,16 @@ fun FilePropsDialog(item: FileItem, shizuku: Boolean = false, onDismiss: () -> U
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val d = details
                 if (d == null) {
+                    Text("Angaben werden gelesen …")
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {
                     PropLine("Name", d.name)
                     PropLine("Pfad", d.path)
                     PropLine("Typ", d.type)
-                    PropLine("Größe", FileProps.formatSize(d.size) + " (${d.size} B)")
-                    if (d.isDir) PropLine("Inhalt", "${d.fileCount} Dateien, ${d.dirCount} Ordner")
+                    PropLine("Größe", FileProps.formatSize(d.size) + if (d.size >= 1024) " (${d.size} Bytes)" else "")
+                    if (d.isDir) PropLine("Inhalt", "${d.fileCount} ${if (d.fileCount == 1) "Datei" else "Dateien"}, ${d.dirCount} Ordner")
                     PropLine("Geändert", FileProps.formatDate(d.modified))
-                    PropLine("Rechte", FileProps.permissionText(d))
+                    PropLine("Zugriff", FileProps.accessText(d))
                     d.owner?.let { PropLine("Besitzer", it + (d.group?.let { g -> " / $g" } ?: "")) }
                     if (d.hidden) PropLine("Versteckt", "Ja")
                     d.linkTarget?.let { PropLine("Link auf", it) }
@@ -128,7 +138,7 @@ fun FilePropsDialog(item: FileItem, shizuku: Boolean = false, onDismiss: () -> U
                             TextButton(onClick = { Jobs.cancel(running.id) }) { Text("Berechnung abbrechen") }
                         } else {
                             Text("Prüfsumme", style = MaterialTheme.typography.labelSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ChecksumAlgorithm.values().forEach { algo ->
                                     TextButton(onClick = {
                                         checksumText = null
@@ -154,7 +164,11 @@ fun FilePropsDialog(item: FileItem, shizuku: Boolean = false, onDismiss: () -> U
                         }
                         checksumText?.let { text ->
                             PropLine(checksumLabel, text)
-                            TextButton(onClick = { clipboard.setText(AnnotatedString(text)) }) { Text("Prüfsumme kopieren") }
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(text))
+                                // Ab Android 13 zeigt das System selbst an, dass kopiert wurde
+                                if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Kopiert", Toast.LENGTH_SHORT).show()
+                            }) { Text("Prüfsumme kopieren") }
                         }
                     }
                 }
@@ -203,26 +217,35 @@ fun BatchRenameDialog(
         ignoreCase = ignoreCase,
         caseMode = caseMode,
     )
-    val previews = BatchRename.preview(items.map { it.name }, rule, items.map { it.modified }, otherNames)
+    val previews = remember(rule, items, otherNames) {
+        BatchRename.preview(items.map { it.name }, rule, items.map { it.modified }, otherNames)
+    }
+    // Namen mit Problem zuerst, damit der Grund für den gesperrten Knopf sichtbar ist
+    val shownPreviews = previews.sortedBy { !(it.changed && it.problem != null) }
+    var busy by remember { mutableStateOf(false) }
     val ok = previews.any { it.changed } && previews.filter { it.changed }.all { it.problem == null }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Umbenennen (${items.size})") },
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text("${items.size} Einträge umbenennen") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     pattern, { pattern = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Muster ({name}, {n:3}, {date:yyyyMMdd})") },
+                    label = { Text("Neuer Name (Muster)") },
+                    supportingText = { Text("{name} = bisheriger Name, {n:3} = Nummer (001), {date} = Datum. Die Endung bleibt gleich.") },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         start, { start = it.filter(Char::isDigit) }, singleLine = true,
                         modifier = Modifier.weight(1f), label = { Text("Zähler ab") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
                     OutlinedTextField(
                         step, { step = it.filter(Char::isDigit) }, singleLine = true,
                         modifier = Modifier.weight(1f), label = { Text("Schritt") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
                 }
                 OutlinedTextField(
@@ -256,7 +279,12 @@ fun BatchRenameDialog(
                     }
                 }
                 HorizontalDivider()
-                previews.take(50).forEach { p ->
+                Text(
+                    BatchRename.summary(previews),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (previews.any { it.changed && it.problem != null }) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+                shownPreviews.take(50).forEach { p ->
                     Column {
                         Text(p.oldName + " → " + p.newName, style = MaterialTheme.typography.bodySmall)
                         p.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
@@ -267,23 +295,25 @@ fun BatchRenameDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = ok,
+                enabled = ok && !busy,
                 onClick = {
+                    busy = true
                     scope.launch {
                         val r = withContext(Dispatchers.IO) { runCatching { BatchRename.applyWithUndo(File(dir), previews) } }
+                        busy = false
                         r.getOrNull()?.let { if (it.isNotEmpty()) onUndo(it) }
                         val count = previews.count { it.changed && it.problem == null }
                         onFinished(
                             r.fold(
                                 onSuccess = { "$count umbenannt" },
-                                onFailure = { it.message ?: "Umbenennen fehlgeschlagen" },
+                                onFailure = { "Nichts umbenannt. ${JobErrorText.describe(it)}" },
                             ),
                         )
                     }
                 },
-            ) { Text("Umbenennen") }
+            ) { Text(if (busy) "Läuft …" else "Umbenennen") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Abbrechen") } },
     )
 }
 
@@ -304,11 +334,22 @@ fun FileSearchDialog(source: FileSource, startPath: String, onOpen: (FileItem) -
     var contentMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val contentResults = remember { mutableStateListOf<ContentMatch>() }
+    var searched by remember { mutableStateOf(false) }
+    var stopped by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val inContent = contentMode && contentAvailable
+    val canSearch = !inContent || query.isNotBlank()
 
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     fun start() {
+        if (!canSearch) return
         job?.cancel()
+        keyboard?.hide()
+        searched = true
+        stopped = false
+        failure = null
         results.clear()
         contentResults.clear()
         running = true
@@ -323,73 +364,118 @@ fun FileSearchDialog(source: FileSource, startPath: String, onOpen: (FileItem) -
                         .take(SEARCH_MAX_RESULTS)
                         .collect { results.add(it) }
                 }
-            } finally {
                 running = false
+            } catch (e: CancellationException) {
+                throw e // neue Suche oder „Stopp“: den Zustand setzt der Auslöser
+            } catch (e: Exception) {
+                running = false
+                failure = JobErrorText.network(e)
             }
         }
     }
 
+    fun stop() {
+        job?.cancel()
+        running = false
+        stopped = true
+    }
+
     AlertDialog(
         onDismissRequest = { job?.cancel(); onDismiss() },
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Suchen") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    pattern, { pattern = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Name (auch mit * und ?)") },
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SearchType.entries.forEach { t ->
-                        FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.label) })
-                    }
-                }
-                if (contentAvailable) {
-                    FilterChip(
-                        selected = contentMode,
-                        onClick = { contentMode = !contentMode },
-                        label = { Text("In Dateiinhalten suchen") },
-                    )
-                    if (contentMode) {
+            // Eingaben und Treffer in einer Liste: so bleiben die Treffer auch mit Tastatur oder großer Schrift erreichbar.
+            val searchKeys = KeyboardOptions(imeAction = ImeAction.Search)
+            val searchAction = KeyboardActions(onSearch = { start() })
+            LazyColumn(Modifier.fillMaxWidth()) {
+                item(key = "eingabe") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
-                            query, { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Suchtext (Textdateien bis 2 MB)") },
+                            pattern, { pattern = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Name (auch mit * und ?)") },
+                            keyboardOptions = searchKeys, keyboardActions = searchAction,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SearchType.entries.forEach { t ->
+                                FilterChip(selected = type == t, onClick = { type = t }, label = { Text(t.label) })
+                            }
+                        }
+                        if (contentAvailable) {
+                            FilterChip(
+                                selected = contentMode,
+                                onClick = {
+                                    job?.cancel()
+                                    running = false
+                                    searched = false
+                                    contentMode = !contentMode
+                                },
+                                label = { Text("In Dateiinhalten suchen") },
+                            )
+                            if (contentMode) {
+                                OutlinedTextField(
+                                    query, { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Gesuchter Text") },
+                                    supportingText = { Text("Durchsucht Textdateien bis 2 MB.") },
+                                    keyboardOptions = searchKeys, keyboardActions = searchAction,
+                                )
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = canSearch, onClick = { start() }) { Text("Suchen") }
+                            if (running) TextButton(onClick = { stop() }) { Text("Stopp") }
+                        }
+                        if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        val count = if (inContent) contentResults.size else results.size
+                        val problem = failure
+                        Text(
+                            when {
+                                problem != null -> "Suche fehlgeschlagen. $problem"
+                                !searched -> "Sucht in diesem Ordner und allen Unterordnern."
+                                running -> "Suche läuft … $count Treffer"
+                                count >= SEARCH_MAX_RESULTS -> "Die ersten $count Treffer. Bitte genauer suchen, um alle zu sehen."
+                                stopped -> "Suche angehalten. $count Treffer"
+                                count == 0 -> "Nichts gefunden. Bitte einen kürzeren Namen oder den Typ „Alle“ versuchen."
+                                else -> "$count Treffer"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { start() }) { Text("Suchen") }
-                    if (running) TextButton(onClick = { job?.cancel() }) { Text("Stopp") }
-                }
-                if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(
-                    "${if (contentMode && contentAvailable) contentResults.size else results.size} Treffer",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    if (contentMode && contentAvailable) {
-                        items(contentResults.size) { i ->
-                            val m = contentResults[i]
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { job?.cancel(); onOpen(m.item) }
-                                    .padding(vertical = 4.dp),
-                            ) {
-                                Text("${m.item.name}:${m.lineNumber}", style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                                Text(m.line, style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                                Text("Ordner öffnen: ${m.folder}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-                    }
-                    items(results, key = { it.path }) { item ->
+                if (inContent) {
+                    items(contentResults.size) { i ->
+                        val m = contentResults[i]
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { job?.cancel(); onOpen(item) }
-                                .padding(vertical = 4.dp),
+                                .clickable(onClickLabel = "Ordner öffnen") { job?.cancel(); onOpen(m.item) }
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 6.dp),
                         ) {
-                            Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                            Text(item.path, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text(
+                                "${m.item.name}, Zeile ${m.lineNumber}", style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(m.line, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "Ordner öffnen: ${m.folder}", style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    items(results.size) { i ->
+                        val item = results[i]
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClickLabel = "Ordner öffnen") { job?.cancel(); onOpen(item) }
+                                .heightIn(min = 48.dp)
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(item.path, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -498,8 +584,8 @@ fun FmRecentDialog(onOpenFile: (String) -> Unit, onOpenFolder: (String) -> Unit,
                     items(list, key = { it }) { p ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).clickable { onOpenFile(p) }.padding(vertical = 8.dp)) {
-                                Text(File(p).name, maxLines = 1)
-                                Text(File(p).parent.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                Text(File(p).name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(File(p).parent.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             TextButton(onClick = { onOpenFolder(p) }) { Text("Ordner") }
                         }

@@ -18,8 +18,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,10 +34,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
@@ -46,6 +49,10 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -71,7 +78,12 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Offset
@@ -82,12 +94,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -381,8 +395,18 @@ class ViewerActivity : ComponentActivity() {
             else -> null
         }
         if (kind == null) {
-            Toast.makeText(this, "Dieses Format kann der Betrachter nicht öffnen", Toast.LENGTH_LONG).show()
-            finish()
+            setContent {
+                FloatTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        Framed(name, { finish() }) {
+                            ViewerMessage(
+                                title = "Diese Datei kann hier nicht angezeigt werden.",
+                                hint = "Möglich sind Bilder, PDF, Texte, Videos und Musik. Für andere Dateien im Dateimanager „Öffnen mit“ wählen und eine passende App aussuchen.",
+                            )
+                        }
+                    }
+                }
+            }
             return
         }
         if (kind == Kind.VIDEO) {
@@ -461,18 +485,36 @@ class ViewerActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Framed(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
+private fun Framed(title: String, onClose: () -> Unit, position: String = "", content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
-                modifier = Modifier.weight(1f).padding(start = 16.dp),
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 16.dp).semantics { heading() },
             )
+            // Eigener Text, damit ein langer Dateiname die Position nicht verdrängt.
+            if (position.isNotEmpty()) {
+                Text(position, style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+            }
             TextButton(onClick = onClose) { Text("Schließen") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    }
+}
+
+/** Meldung statt Inhalt: was ist passiert ([title]), was kann man tun ([hint]). */
+@Composable
+private fun ViewerMessage(title: String, hint: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(hint, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -502,6 +544,7 @@ private fun decodeImage(context: Context, uri: Uri): LoadedImage {
 }
 
 /** Bild mit Blättern in Geschwister-Dateien des Ordners (falls bekannt). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImageGallery(startUri: Uri, startName: String, siblings: List<Uri>, nameOf: (Uri) -> String, onClose: () -> Unit) {
     var index by rememberSaveable { mutableIntStateOf(siblings.indexOf(startUri).coerceAtLeast(0)) }
@@ -523,43 +566,56 @@ private fun ImageGallery(startUri: Uri, startName: String, siblings: List<Uri>, 
             }
         }
     }
-    val title = if (siblings.size > 1) "$name  (${index + 1}/${siblings.size})" else name
+    val position = if (siblings.size > 1) "(${index + 1}/${siblings.size})" else ""
+    // Zurück schrittweise: erst Zoom (im Bild selbst), dann Diashow, dann Bildinfo, erst danach schließen.
+    BackHandler(enabled = slideshow || showInfo) { if (slideshow) slideshow = false else showInfo = false }
+    // Während der Diashow bleibt der Bildschirm an.
+    val rootView = LocalView.current
+    DisposableEffect(slideshow) {
+        rootView.keepScreenOn = slideshow
+        onDispose { rootView.keepScreenOn = false }
+    }
     LaunchedEffect(slideshow, siblings.size, intervalS) {
         while (slideshow && siblings.size > 1) {
             kotlinx.coroutines.delay(intervalS * 1000L)
             index = SlideshowLogic.next(siblings.size, index)
         }
     }
-    Framed(title, onClose) {
-        Box(Modifier.fillMaxSize()) {
+    Framed(name, onClose, position) {
+        Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         androidx.compose.runtime.key(current) {
             ImageViewer(
                 current,
+                name = name,
                 hasPrev = SiblingLogic.neighbor(siblings.size, index, -1) >= 0,
                 hasNext = SiblingLogic.neighbor(siblings.size, index, 1) >= 0,
                 onPrev = { SiblingLogic.neighbor(siblings.size, index, -1).takeIf { it >= 0 }?.let { index = it } },
                 onNext = { SiblingLogic.neighbor(siblings.size, index, 1).takeIf { it >= 0 }?.let { index = it } },
             )
         }
-        Row(Modifier.align(Alignment.TopEnd).background(Color(0x99000000))) {
+        FlowRow(Modifier.align(Alignment.TopEnd).background(Color(0x99000000))) {
             TextButton(onClick = { showInfo = !showInfo }) { Text(if (showInfo) "Info aus" else "Info", color = Color.White) }
             if (siblings.size > 1) {
                 TextButton(onClick = { intervalS = SlideshowLogic.nextInterval(intervalS) }, modifier = Modifier.sizeIn(minHeight = 48.dp)) { Text("Intervall $intervalS s", color = Color.White) }
                 TextButton(onClick = { slideshow = !slideshow }) { Text(if (slideshow) "Diashow stoppen" else "Diashow starten", color = Color.White) }
             }
         }
-        val inf = imageInfo
-        if (showInfo && inf != null) {
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xCC000000)).padding(12.dp)) {
-                ImageInfoLogic.lines(inf).forEach { Text(it, color = Color.White) }
+        }
+        // Unter dem Bild statt darüber, damit die Knöpfe zum Blättern und Zoomen erreichbar bleiben.
+        if (showInfo) {
+            val inf = imageInfo
+            Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                if (inf == null) Text("Bildinfo wird gelesen …") else ImageInfoLogic.lines(inf).forEach { Text(it) }
             }
         }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ImageViewer(uri: Uri, hasPrev: Boolean, hasNext: Boolean, onPrev: () -> Unit, onNext: () -> Unit) {
+private fun ImageViewer(uri: Uri, name: String, hasPrev: Boolean, hasNext: Boolean, onPrev: () -> Unit, onNext: () -> Unit) {
     val context = LocalContext.current
     var image by remember { mutableStateOf<LoadedImage?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -601,6 +657,8 @@ private fun ImageViewer(uri: Uri, hasPrev: Boolean, hasNext: Boolean, onPrev: ()
         val (nx, ny) = ZoomMath.zoomAround(scale, ox, oy, ns, fx, fy)
         setTransform(ns, nx, ny)
     }
+
+    BackHandler(enabled = scale > 1.01f) { setTransform(1f, 0f, 0f) }
 
     Box(Modifier.fillMaxSize()) {
     Box(
@@ -652,7 +710,7 @@ private fun ImageViewer(uri: Uri, hasPrev: Boolean, hasNext: Boolean, onPrev: ()
                 rotationZ = rotation,
             )
         when {
-            img?.bitmap != null -> Image(img.bitmap!!, contentDescription = null, contentScale = ContentScale.Fit, modifier = layer)
+            img?.bitmap != null -> Image(img.bitmap!!, contentDescription = "Bild $name", contentScale = ContentScale.Fit, modifier = layer)
             img?.animated != null -> {
                 val anim = img.animated!!
                 AndroidView(
@@ -663,16 +721,20 @@ private fun ImageViewer(uri: Uri, hasPrev: Boolean, hasNext: Boolean, onPrev: ()
                             anim.start()
                         }
                     },
-                    modifier = layer,
+                    modifier = layer.semantics { contentDescription = "Bild $name" },
                 )
             }
-            failed -> Text("Das Bild konnte nicht geladen werden")
-            else -> CircularProgressIndicator()
+            failed -> ViewerMessage(
+                title = "Das Bild konnte nicht geladen werden",
+                hint = "Die Datei ist vielleicht beschädigt, wurde verschoben oder hat ein Format, das dieses Gerät nicht kennt.",
+            )
+            else -> CircularProgressIndicator(Modifier.semantics { contentDescription = "Bild wird geladen" })
         }
     }
-    Row(
+    // Bricht bei schmalem Display oder großer Schrift um, statt „Nächstes Bild“ abzuschneiden.
+    FlowRow(
         Modifier.align(Alignment.BottomCenter).background(Color(0x99000000)),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         if (hasPrev || hasNext) {
             TextButton(onClick = onPrev, enabled = hasPrev, modifier = Modifier.semantics { contentDescription = "Vorheriges Bild" }) {
@@ -738,6 +800,7 @@ private class PdfHolder(context: Context, uri: Uri) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PdfViewer(uri: Uri) {
     val context = LocalContext.current
@@ -749,7 +812,10 @@ private fun PdfViewer(uri: Uri) {
     val holder = remember(uri) { runCatching { PdfHolder(context, uri) }.getOrNull() }
     DisposableEffect(holder) { onDispose { holder?.close() } }
     if (holder == null) {
-        Text("Das PDF konnte nicht geöffnet werden (beschädigt oder passwortgeschützt).", Modifier.padding(16.dp))
+        ViewerMessage(
+            title = "Das PDF konnte nicht geöffnet werden.",
+            hint = "Es ist vielleicht beschädigt, mit einem Passwort geschützt oder wurde verschoben. Mit Passwort hilft eine andere PDF-App.",
+        )
         return
     }
     val state = rememberLazyListState()
@@ -772,7 +838,15 @@ private fun PdfViewer(uri: Uri) {
         state.dispatchRawDelta(PdfLogic.scrollDelta(abs, fy, old, ns))
     }
 
-    Box(Modifier.fillMaxSize().onSizeChanged { view = it }) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun goToPage() {
+        val n = jump.toIntOrNull() ?: return
+        scope.launch { state.scrollToItem((n - 1).coerceIn(0, holder.pageCount - 1)) }
+    }
+    BackHandler(enabled = zoom > 1.01f) { zoomTo(1f, 0f, view.height / 2f) }
+
+    Column(Modifier.fillMaxSize()) {
+    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { view = it }) {
         if (view.width > 0) {
             val widthPx = (view.width * PdfLogic.renderBucket(zoom) * 1.5f).toInt()
             val pageWidth = with(density) { (view.width * zoom).toDp() }
@@ -780,7 +854,6 @@ private fun PdfViewer(uri: Uri) {
                 state = state,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 48.dp)
                     .pinchPan { centroid, pan, z, pointers ->
                         if (pointers >= 2) {
                             zoomTo(zoom * z, centroid.x - view.width / 2f, centroid.y)
@@ -799,10 +872,19 @@ private fun PdfViewer(uri: Uri) {
                 }
             }
         }
-        Row(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Text(
+            "${state.firstVisibleItemIndex + 1} / ${holder.pageCount}",
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+                .background(Color(0xAA000000))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .semantics { contentDescription = "Seite ${state.firstVisibleItemIndex + 1} von ${holder.pageCount}" },
+        )
+    }
+        // Eigene Leiste unter den Seiten; bricht um, statt das Feld für die Seitenzahl zusammenzudrücken.
+        FlowRow(Modifier.fillMaxWidth().background(Color(0xFF303030))) {
             TextButton(onClick = { zoomTo(zoom * 1.25f, 0f, view.height / 2f) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Vergrößern" }) { Text("+", color = Color.White) }
             TextButton(onClick = { zoomTo(zoom / 1.25f, 0f, view.height / 2f) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Verkleinern" }) { Text("−", color = Color.White) }
             TextButton(onClick = { rotation = (rotation + 90) % 360 }) { Text("Drehen", color = Color.White) }
@@ -812,29 +894,19 @@ private fun PdfViewer(uri: Uri) {
                 singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(color = Color.White),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { goToPage() }),
+                modifier = Modifier.weight(1f).sizeIn(minWidth = 96.dp).padding(horizontal = 8.dp)
+                    .semantics { contentDescription = "Seitenzahl, 1 bis ${holder.pageCount}" },
                 decorationBox = { inner ->
-                    Box {
+                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                         if (jump.isEmpty()) Text("Seitenzahl", color = Color(0xAAFFFFFF))
                         inner()
                     }
                 },
             )
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
-            TextButton(onClick = {
-                val n = jump.toIntOrNull()
-                if (n != null) scope.launch { state.scrollToItem((n - 1).coerceIn(0, holder.pageCount - 1)) }
-            }) { Text("Gehe zu", color = Color.White) }
+            TextButton(onClick = { goToPage() }) { Text("Gehe zu", color = Color.White) }
         }
-        Text(
-            "${state.firstVisibleItemIndex + 1} / ${holder.pageCount}",
-            color = Color.White,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 60.dp)
-                .background(Color(0xAA000000))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        )
     }
 }
 
@@ -845,14 +917,16 @@ private fun PdfPage(
 ) {
     // Alte Seite bleibt bis zum Neu-Rendern stehen (kein Flackern beim Zoomen).
     var bmp by remember(index, rotation) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(index, rotation) { mutableStateOf(false) }
     LaunchedEffect(index, widthPx, rotation) {
         val r = withContext(Dispatchers.IO) { runCatching { holder.render(index, widthPx, rotation).asImageBitmap() }.getOrNull() }
         if (r != null) bmp = r
+        failed = r == null && bmp == null
     }
     val b = bmp
     if (b != null) {
         Image(
-            b, null,
+            b, "Seite ${index + 1}",
             Modifier
                 .requiredWidth(pageWidth)
                 .offset { IntOffset(panX().roundToInt(), 0) }
@@ -861,7 +935,8 @@ private fun PdfPage(
         )
     } else {
         Box(Modifier.requiredWidth(pageWidth).height((400 * zoom).dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            if (failed) Text("Seite ${index + 1} kann nicht angezeigt werden.", textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))
+            else CircularProgressIndicator(Modifier.semantics { contentDescription = "Seite ${index + 1} wird geladen" })
         }
     }
 }
@@ -898,6 +973,7 @@ private val RESIZE_MODES = intArrayOf(
 )
 private val RESIZE_LABELS = listOf("Einpassen", "Zuschneiden", "Strecken")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaPlayerScreen(activity: Activity, uri: Uri, title: String, audioOnly: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -920,11 +996,17 @@ private fun MediaPlayerScreen(activity: Activity, uri: Uri, title: String, audio
     var resizeIdx by remember { mutableIntStateOf(0) }
     var seeking by remember { mutableStateOf(false) }
     var boosted by remember { mutableStateOf(false) }
+    var playError by remember { mutableStateOf(false) }
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
+                if (isPlaying) playError = false
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playError = true
             }
         }
         exo.addListener(listener)
@@ -1063,6 +1145,15 @@ private fun MediaPlayerScreen(activity: Activity, uri: Uri, title: String, audio
                 },
         )
 
+        if (playError) {
+            Text(
+                "Diese Datei kann nicht abgespielt werden. Sie ist vielleicht beschädigt, wurde verschoben oder hat ein unbekanntes Format.",
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+            )
+        }
+
         if (hud.isNotEmpty()) {
             Text(
                 hud,
@@ -1087,7 +1178,8 @@ private fun MediaPlayerScreen(activity: Activity, uri: Uri, title: String, audio
                     title,
                     color = Color.White,
                     maxLines = 1,
-                    modifier = Modifier.weight(1f).padding(start = 16.dp),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 16.dp).semantics { heading() },
                 )
                 TextButton(onClick = onClose) { Text("Schließen", color = Color.White) }
             }
@@ -1114,14 +1206,14 @@ private fun MediaPlayerScreen(activity: Activity, uri: Uri, title: String, audio
                             seeking = false
                         },
                         valueRange = 0f..max(duration, 1L).toFloat(),
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                            .semantics { contentDescription = "Position, ${formatTime(position)} von ${formatTime(duration)}" },
                     )
                     Text(formatTime(duration), color = Color.White)
                 }
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = { exo.seekTo((exo.currentPosition - 10_000).coerceAtLeast(0L)) }) {
                         Text("−10 s", color = Color.White)

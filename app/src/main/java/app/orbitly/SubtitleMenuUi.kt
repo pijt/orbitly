@@ -9,15 +9,18 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -42,7 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -92,8 +96,10 @@ private fun displayName(context: Context, uri: Uri): String {
  * @param initialSize Start-Größe (Anteil der Bildhöhe), [onSizeChange] zum Speichern
  * @param onOffsetChange Rückmeldung des neuen Versatzes (ms), z. B. für eine Anzeige
  * @param showAudio   Tonspur-Abschnitt anzeigen
+ * @param audioFirst  Tonspuren oben zeigen (Aufruf über „Ton“)
  * @param trackKey    Schlüssel zum Merken von Ton-/Untertitelwahl pro Datei; null = URI des Videos
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SubtitleMenu(
     player: ExoPlayer,
@@ -104,16 +110,17 @@ fun SubtitleMenu(
     onOffsetChange: (Long) -> Unit = {},
     showAudio: Boolean = true,
     trackKey: String? = null,
+    audioFirst: Boolean = false,
 ) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     var size by remember { mutableFloatStateOf(initialSize) }
-    var offset by remember { mutableLongStateOf(PlayerTracks.lastExternal?.offsetMs ?: 0L) }
+    var offset by remember { mutableLongStateOf(PlayerTracks.externalFor(player)?.offsetMs ?: 0L) }
     var color by remember { mutableStateOf(SubtitleStyleStore.textColor(context)) }
     var bg by remember { mutableStateOf(SubtitleStyleStore.background(context)) }
-    var external by remember { mutableStateOf(PlayerTracks.lastExternal) }
+    var external by remember { mutableStateOf(PlayerTracks.externalFor(player)) }
     var stepMs by remember { mutableLongStateOf(SubtitleSupport.OFFSET_STEP_MS) }
-    var charset by remember { mutableStateOf(PlayerTracks.lastExternal?.charset) }
+    var charset by remember { mutableStateOf(PlayerTracks.externalFor(player)?.charset) }
     val video = player.currentMediaItem?.localConfiguration?.uri
     val candidates by produceState(emptyList<SubtitleSource>(), video) {
         value = if (video == null) emptyList()
@@ -140,11 +147,11 @@ fun SubtitleMenu(
             PlayerTracks.loadExternalSubtitleAsync(context, player, uri, ext, 0L, null) { ok ->
                 busy = false
                 if (ok) {
-                    offset = 0L; onOffsetChange(0L)
-                    external = PlayerTracks.lastExternal
+                    offset = 0L; onOffsetChange(0L); charset = null
+                    external = PlayerTracks.externalFor(player)
                     saveTracks()
                 } else {
-                    Toast.makeText(context, "Untertitel konnten nicht gelesen werden", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, READ_FAILED, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -154,8 +161,9 @@ fun SubtitleMenu(
         val ext = external ?: return
         offset = SubtitleSupport.stepOffset(offset, steps, stepMs)
         val wanted = offset
-        PlayerTracks.loadExternalSubtitleAsync(context, player, ext.uri, ext.extension, wanted, charset) {
-            external = PlayerTracks.lastExternal
+        PlayerTracks.loadExternalSubtitleAsync(context, player, ext.uri, ext.extension, wanted, charset) { ok ->
+            if (!ok) Toast.makeText(context, READ_FAILED, Toast.LENGTH_LONG).show()
+            external = PlayerTracks.externalFor(player)
         }
         onOffsetChange(offset)
     }
@@ -164,17 +172,17 @@ fun SubtitleMenu(
         charset = name
         val ext = external ?: return
         PlayerTracks.loadExternalSubtitleAsync(context, player, ext.uri, ext.extension, offset, name) { ok ->
-            if (!ok) Toast.makeText(context, "Untertitel konnten nicht gelesen werden", Toast.LENGTH_SHORT).show()
-            external = PlayerTracks.lastExternal
+            if (!ok) Toast.makeText(context, READ_FAILED, Toast.LENGTH_LONG).show()
+            external = PlayerTracks.externalFor(player)
         }
     }
 
     fun loadCandidate(c: SubtitleSource) {
         PlayerTracks.loadExternalSubtitleAsync(context, player, c.uri, c.extension, 0L, charset) { ok ->
             if (ok) {
-                offset = 0L; onOffsetChange(0L); external = PlayerTracks.lastExternal; saveTracks()
+                offset = 0L; onOffsetChange(0L); external = PlayerTracks.externalFor(player); saveTracks()
             } else {
-                Toast.makeText(context, "Untertitel konnten nicht gelesen werden", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, READ_FAILED, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -191,13 +199,27 @@ fun SubtitleMenu(
         onSizeChange(size)
     }
 
+    val audioSection: @Composable () -> Unit = {
+        Heading("Tonspur", large = true)
+        val audio = remember(tick) { PlayerTracks.audioTracks(player) }
+        if (audio.isEmpty()) Text("Diese Datei hat keine Tonspur.", style = MaterialTheme.typography.bodyMedium)
+        audio.forEach { o ->
+            Item(o.label, selected = o.selected, enabled = o.supported) {
+                PlayerTracks.select(player, o); saveTracks(); tick++
+            }
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
+            // „Schließen“ steht fest unter der Liste und bleibt auch im Querformat erreichbar.
+            Column(Modifier.padding(16.dp)) {
             Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Untertitel", style = MaterialTheme.typography.titleMedium)
+                if (showAudio && audioFirst) audioSection()
+                Heading("Untertitel", large = true)
                 val subs = remember(tick) { PlayerTracks.subtitleTracks(player) }
                 val enabled = remember(tick, bg, color, offset, external) { PlayerTracks.subtitlesEnabled(player) }
                 Item("Aus", selected = !enabled) { PlayerTracks.setSubtitlesEnabled(player, false); saveTracks(); tick++ }
@@ -206,6 +228,10 @@ fun SubtitleMenu(
                         PlayerTracks.select(player, o); saveTracks(); tick++
                     }
                 }
+                if (subs.isEmpty()) Text(
+                    "Dieses Video bringt keine Untertitel mit. Du kannst eine Untertitel-Datei laden.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 OutlinedButton(
                     onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -214,7 +240,7 @@ fun SubtitleMenu(
                 }
 
                 if (candidates.isNotEmpty()) {
-                    Text("Gefundene Dateien", style = MaterialTheme.typography.labelLarge)
+                    Heading("Gefundene Dateien")
                     candidates.forEach { c ->
                         Item(
                             listOfNotNull(c.name, SubtitleSupport.languageName(c.language)).joinToString(" · "),
@@ -222,58 +248,65 @@ fun SubtitleMenu(
                         ) { loadCandidate(c) }
                     }
                 }
-                Text("Zeichensatz", style = MaterialTheme.typography.labelLarge)
+                Heading("Zeichensatz")
+                Text("Nur ändern, wenn Umlaute in geladenen Dateien falsch aussehen.", style = MaterialTheme.typography.bodySmall)
                 SubtitleSupport.CHARSETS.forEach { cs ->
                     Item(cs.label, selected = charset == cs.name) { changeCharset(cs.name) }
                 }
 
-                Stepper("Größe", "${Math.round(size * 1000f) / 10f} %", { changeSize(-1) }, { changeSize(1) })
+                Stepper("Größe", "${Math.round(size * 1000f) / 10f} %".replace('.', ','), { changeSize(-1) }, { changeSize(1) })
                 Stepper(
                     "Versatz", SubtitleSupport.formatOffset(offset),
                     { changeOffset(-1) }, { changeOffset(1) }, enabled = external != null,
                 )
 
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Schritt", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                Text(
+                    if (external != null) "+ zeigt die Untertitel später, − früher."
+                    else "Der Versatz lässt sich nur bei geladenen Untertitel-Dateien ändern.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Schrittweite für den Versatz", style = MaterialTheme.typography.labelLarge)
+                FlowRow {
                     SubtitleSupport.OFFSET_STEPS_MS.forEach { ms ->
-                        TextButton(onClick = { stepMs = ms }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (stepMs == ms) "✓ $ms ms" else "$ms ms") }
+                        TextButton(onClick = { stepMs = ms }, modifier = Modifier.heightIn(min = 48.dp).semantics { selected = stepMs == ms }) { Text(if (stepMs == ms) "✓ $ms ms" else "$ms ms") }
                     }
                 }
 
-                Text("Farbe", style = MaterialTheme.typography.labelLarge)
+                Heading("Farbe")
                 Swatches(SubtitleSupport.TEXT_COLORS, color) { changeStyle(it, bg) }
-                Text("Hintergrund", style = MaterialTheme.typography.labelLarge)
+                Heading("Hintergrund")
                 Swatches(SubtitleSupport.BACKGROUNDS, bg) { changeStyle(color, it) }
 
-                if (showAudio) {
-                    Text("Tonspur", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                    val audio = remember(tick) { PlayerTracks.audioTracks(player) }
-                    if (audio.isEmpty()) Text("Keine Tonspuren", style = MaterialTheme.typography.bodyMedium)
-                    audio.forEach { o ->
-                        Item(o.label, selected = o.selected, enabled = o.supported) {
-                            PlayerTracks.select(player, o); saveTracks(); tick++
-                        }
-                    }
-                }
+                if (showAudio && !audioFirst) audioSection()
+            }
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text("Schließen") }
             }
         }
     }
 }
 
+private const val READ_FAILED =
+    "Die Untertitel konnten nicht gelesen werden. Unterstützt werden SRT, VTT, ASS, SSA, SUB und SMI."
+
+@Composable
+private fun Heading(text: String, large: Boolean = false) {
+    Text(
+        text,
+        style = if (large) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+        modifier = Modifier.padding(top = if (large) 8.dp else 0.dp).semantics { heading() },
+    )
+}
+
 @Composable
 private fun Item(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                contentDescription = label + if (selected) ", ausgewählt" else ""
-                if (!enabled) disabled()
-            }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = label }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(if (selected) "✓" else "", modifier = Modifier.size(24.dp))
+        Text(if (selected) "✓" else "", modifier = Modifier.widthIn(min = 24.dp))
         Text(
             label, style = MaterialTheme.typography.bodyLarge,
             color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
@@ -297,24 +330,28 @@ private fun Stepper(label: String, value: String, onMinus: () -> Unit, onPlus: (
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Swatches(options: List<SubtitleSupport.NamedColor>, selected: Int, onPick: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Bricht um: sechs Farben passen auf schmalen Displays nicht in eine Zeile.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { o ->
             val isSel = o.argb == selected
             Box(
                 Modifier.size(48.dp)
-                    .clickable { onPick(o.argb) }
+                    .selectable(selected = isSel, role = Role.RadioButton) { onPick(o.argb) }
                     .padding(8.dp).clip(CircleShape)
-                    .semantics { contentDescription = o.name + if (isSel) ", ausgewählt" else "" }
+                    .semantics { contentDescription = o.name }
                     .background(Color.Gray)
                     .padding(2.dp).clip(CircleShape)
                     .background(if ((o.argb ushr 24) == 0) Color.DarkGray else Color(o.argb)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (o.argb == 0x99000000.toInt()) Text("½", color = Color.White)
-                if ((o.argb ushr 24) == 0) Text("∅", color = Color.White)
-                if (isSel) Text("✓", color = if (o.argb == 0xFF000000.toInt()) Color.White else Color.Black)
+                when {
+                    isSel -> Text("✓", color = if ((o.argb and 0xFFFFFF) == 0) Color.White else Color.Black)
+                    o.argb == 0x99000000.toInt() -> Text("½", color = Color.White)
+                    (o.argb ushr 24) == 0 -> Text("∅", color = Color.White)
+                }
             }
         }
     }

@@ -25,23 +25,21 @@ import androidx.compose.ui.unit.dp
 
 /** Suchbegriffe je Bereich (zusätzlich zum Titel), klein geschrieben. */
 fun settingsKeywords(section: SettingsSection): List<String> = when (section) {
-    SettingsSection.PERMISSIONS -> listOf("überlagerung", "overlay", "benachrichtigung", "bedienungshilfe", "shizuku", "zugriff", "erlaubnis")
-    SettingsSection.FLOW_BUTTON -> listOf("größe", "transparenz", "andocken", "leerlauf", "position", "menü", "screenshot", "aufnahme", "wasserzeichen", "ausblenden", "schwebend", "vibration", "tastatur", "symbol", "form", "menügröße")
-    SettingsSection.WINDOW -> listOf("transparenz", "andocken", "andock-abstand", "titelleiste", "fensterlage", "gemerkt")
-    SettingsSection.GESTURES -> listOf("wischen", "tippen", "doppeltippen", "richtung", "empfindlichkeit", "aktion", "halte-dauer", "halten", "wartezeit", "empfohlen")
-    SettingsSection.CLIPBOARD -> listOf("verlauf", "kopieren", "sensibel")
-    SettingsSection.BROWSER -> listOf("suchmaschine", "startseite", "textgröße", "werbeblocker", "filterliste", "desktop", "übersetzen", "datenschutz", "tabs")
-    SettingsSection.FILES -> listOf("dateimanager", "sortierung", "ansicht", "raster", "versteckt", "papierkorb", "start-ordner", "bestätigung")
-    SettingsSection.PLAYER -> listOf("video", "audio", "tempo", "untertitel", "fortsetzen", "hintergrund", "komprimieren", "schneiden", "medienbibliothek", "seitenverhältnis")
-    SettingsSection.APPEARANCE -> listOf("modus", "dunkel", "hell", "akzent", "farbe", "thema")
-    SettingsSection.BACKUP -> listOf("backup", "sichern", "wiederherstellen", "export", "import", "datei", "vergessen", "verlauf löschen")
+    SettingsSection.PERMISSIONS -> listOf("überlagerung", "overlay", "benachrichtigung", "bedienungshilfe", "shizuku", "zugriff", "erlaubnis", "erlauben", "rechte", "zulassen", "freigabe", "einrichten", "alle dateien")
+    SettingsSection.FLOW_BUTTON -> listOf("größe", "transparenz", "andocken", "leerlauf", "position", "menü", "screenshot", "aufnahme", "wasserzeichen", "ausblenden", "schwebend", "vibration", "tastatur", "symbol", "form", "menügröße", "kugel", "knopf", "starten", "beenden", "einschalten", "ausschalten", "bildschirmfoto", "bildschirm aufnehmen", "mikrofon", "durchsichtig")
+    SettingsSection.WINDOW -> listOf("transparenz", "andocken", "andock-abstand", "titelleiste", "fensterlage", "gemerkt", "durchsichtig", "größe", "position", "rand")
+    SettingsSection.GESTURES -> listOf("wischen", "tippen", "doppeltippen", "richtung", "empfindlichkeit", "aktion", "halte-dauer", "halten", "wartezeit", "empfohlen", "belegung", "drücken", "handschrift", "zeichnen")
+    SettingsSection.CLIPBOARD -> listOf("verlauf", "kopieren", "kopiert", "einfügen", "copy", "paste", "sensibel")
+    SettingsSection.BROWSER -> listOf("suchmaschine", "startseite", "textgröße", "werbeblocker", "filterliste", "desktop", "übersetzen", "datenschutz", "tabs", "internet", "webseite", "werbung", "herunterladen", "google", "cookies")
+    SettingsSection.FILES -> listOf("dateimanager", "sortierung", "ansicht", "raster", "versteckt", "papierkorb", "start-ordner", "bestätigung", "löschen", "speicher", "sortieren")
+    SettingsSection.PLAYER -> listOf("video", "audio", "tempo", "untertitel", "fortsetzen", "hintergrund", "komprimieren", "schneiden", "medienbibliothek", "seitenverhältnis", "film", "musik", "ton", "lautstärke", "helligkeit", "geschwindigkeit")
+    SettingsSection.APPEARANCE -> listOf("modus", "dunkel", "hell", "akzent", "farbe", "thema", "design", "dark mode", "nachtmodus")
+    SettingsSection.BACKUP -> listOf("backup", "sichern", "wiederherstellen", "export", "import", "datei", "vergessen", "verlauf löschen", "übertragen", "neues handy", "umzug")
 }
 
 /** Reine Suche: leere Eingabe trifft alles; sonst Titel oder Suchbegriffe (ohne Groß-/Kleinschreibung). */
 fun settingsMatches(query: String, section: SettingsSection): Boolean {
-    val q = query.trim().lowercase()
-    if (q.isEmpty()) return true
-    return section.title.lowercase().contains(q) || settingsKeywords(section).any { it.contains(q) }
+    return SettingsFindLogic.textMatches(query = query, title = section.title, keywords = settingsKeywords(section))
 }
 
 
@@ -59,10 +57,10 @@ fun settingsGroupOf(section: SettingsSection): SettingsTileGroup =
 
 /** Kurzbeschreibung unter dem Kachel-Titel. */
 fun settingsSummary(section: SettingsSection): String = when (section) {
-    SettingsSection.PERMISSIONS -> "Erlaubnisse für Überlagerung, Benachrichtigungen, Bedienungshilfe und Shizuku"
+    SettingsSection.PERMISSIONS -> "Was Orbitly darf, wofür es das braucht und wo du es einschaltest"
     SettingsSection.FLOW_BUTTON -> "Schwebenden Button starten, Aussehen, Menü, Screenshot und Aufnahme"
-    SettingsSection.WINDOW -> "Transparenz, Andocken und Titelleiste der Fenster"
-    SettingsSection.GESTURES -> "Welche Geste welche Aktion auslöst"
+    SettingsSection.WINDOW -> "Durchsichtigkeit, Einrasten am Rand und Titelleiste der Fenster"
+    SettingsSection.GESTURES -> "Was beim Tippen, Halten und Wischen auf dem Button passiert"
     SettingsSection.CLIPBOARD -> "Verlauf der Zwischenablage ansehen"
     SettingsSection.BROWSER -> "Suchmaschine, Startseite, Werbeblocker, Downloads"
     SettingsSection.FILES -> "Dateimanager: Ansicht, Sortierung, Papierkorb"

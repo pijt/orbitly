@@ -17,6 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -27,10 +32,22 @@ private fun <T> ChoiceButton(label: String, current: String, options: List<Pair<
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("$label: $current") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (text, value) ->
-                DropdownMenuItem(text = { Text(text) }, onClick = { onPick(value); open = false })
+                val isCurrent = text == current
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = { onPick(value); open = false },
+                    modifier = Modifier.semantics { selected = isCurrent },
+                    trailingIcon = if (isCurrent) { { Text("✓", modifier = Modifier.clearAndSetSemantics { }) } } else null,
+                )
             }
         }
     }
+}
+
+/** Name und Wert eines Reglers für TalkBack; der sichtbare Text darüber gehört sonst nicht dazu. */
+private fun Modifier.sliderInfo(name: String, value: String): Modifier = semantics {
+    contentDescription = name
+    stateDescription = value
 }
 
 /** Startverhalten und Einhandbedienung (Prefs `playerhome`); auch im Optionen-Dialog der Startansicht. */
@@ -100,7 +117,7 @@ fun PlayerSettingsPanel(jumpTo: String? = null) {
         }
         SettingsGroupBlock(find, "tempo") {
         Text("Standardtempo: ${"%.2f".format(speed)}x")
-        Slider(value = speed, valueRange = 0.25f..4f, onValueChange = {
+        Slider(modifier = Modifier.sliderInfo("Standardtempo", "${"%.2f".format(speed)}-fach"), value = speed, valueRange = 0.25f..4f, onValueChange = {
             speed = (it * 20f).roundToInt() / 20f
             PlayerSettings.setDefaultSpeed(c, speed)
         })
@@ -116,15 +133,15 @@ fun PlayerSettingsPanel(jumpTo: String? = null) {
         if (gestures) {
             SwitchRow("Helligkeit (links senkrecht)", gBright) { gBright = it; PlayerSettings.setBrightnessGestureEnabled(c, it) }
             Text("Empfindlichkeit Helligkeit: ${"%.2f".format(sBright)}")
-            Slider(value = sBright, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
+            Slider(modifier = Modifier.sliderInfo("Empfindlichkeit Helligkeit", "%.2f".format(sBright)), value = sBright, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
                 onValueChange = { sBright = it; PlayerSettings.setBrightnessSensitivity(c, it) })
             SwitchRow("Lautstärke (rechts senkrecht)", gVol) { gVol = it; PlayerSettings.setVolumeGestureEnabled(c, it) }
             Text("Empfindlichkeit Lautstärke: ${"%.2f".format(sVol)}")
-            Slider(value = sVol, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
+            Slider(modifier = Modifier.sliderInfo("Empfindlichkeit Lautstärke", "%.2f".format(sVol)), value = sVol, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
                 onValueChange = { sVol = it; PlayerSettings.setVolumeSensitivity(c, it) })
             SwitchRow("Suchen (waagerecht)", gSeek) { gSeek = it; PlayerSettings.setSeekGestureEnabled(c, it) }
             Text("Empfindlichkeit Suchen: ${"%.2f".format(sSeek)}")
-            Slider(value = sSeek, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
+            Slider(modifier = Modifier.sliderInfo("Empfindlichkeit Suchen", "%.2f".format(sSeek)), value = sSeek, valueRange = PlayerSettingsLogic.MIN_SENS..PlayerSettingsLogic.MAX_SENS,
                 onValueChange = { sSeek = it; PlayerSettings.setSeekSensitivity(c, it) })
         }
         }
@@ -138,7 +155,7 @@ fun PlayerSettingsPanel(jumpTo: String? = null) {
         }
         Text(PlayerHudLogic.decoderHint(decoder))
         SwitchRow("Helligkeit merken", rememberBright) { rememberBright = it; PlayerSettings.setRememberBrightness(c, it) }
-        SwitchRow("Genaues Suchen (statt Keyframe)", seekExact, hint = "Springt auf die genaue Stelle statt auf den nächsten Keyframe.") { seekExact = it; PlayerSettings.setSeekExact(c, it) }
+        SwitchRow("Genaues Suchen", seekExact, hint = "Springt genau an die gewählte Stelle. Das kann etwas länger dauern.") { seekExact = it; PlayerSettings.setSeekExact(c, it) }
         ChoiceButton("Ausrichtung", orientation.label, PlayerOrientation.entries.map { it.label to it }) {
             orientation = it; PlayerSettings.setOrientation(c, it)
         }
@@ -167,7 +184,7 @@ fun PlayerSettingsPanel(jumpTo: String? = null) {
         }
         SettingsGroupBlock(find, "ton") {
         Text("Lautstärke-Verstärkung: $boost %")
-        Slider(value = boost.toFloat(), valueRange = 100f..PlayerSettingsLogic.MAX_BOOST_PERCENT.toFloat(), onValueChange = {
+        Slider(modifier = Modifier.sliderInfo("Lautstärke-Verstärkung", "$boost Prozent"), value = boost.toFloat(), valueRange = 100f..PlayerSettingsLogic.MAX_BOOST_PERCENT.toFloat(), onValueChange = {
             boost = (it / 10f).roundToInt() * 10
             PlayerSettings.setVolumeBoostPercent(c, boost)
         })

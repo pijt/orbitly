@@ -57,7 +57,7 @@ object FmSortExt {
         return items.firstOrNull { it.path == p && !it.isDir }?.path
     }
 
-    const val NEED_ONE_FILE = "Bitte genau eine Datei markieren"
+    const val NEED_ONE_FILE = "Bitte erst genau eine Datei auswählen (lange darauf tippen)"
 
     /**
      * Sortiert nach einem erweiterten Schlüssel; Ordner zuerst (nach Name), Dateien ohne Wert ans Ende (nach Name).

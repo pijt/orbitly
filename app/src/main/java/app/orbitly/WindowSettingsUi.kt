@@ -4,14 +4,10 @@ import androidx.compose.foundation.layout.heightIn
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -86,8 +82,8 @@ object WindowPrefs {
 
 /** Abschnitte der Fenster-Einstellungen (Sprungziele und Suchbegriffe). */
 val WindowSettingsGroups = listOf(
-    SettingsGroup("transparenz", "Transparenz", listOf("durchsichtig", "alpha")),
-    SettingsGroup("andocken", "Andocken", listOf("rand", "andock-abstand", "abstand")),
+    SettingsGroup("transparenz", "Transparenz", listOf("durchsichtig", "sichtbarkeit", "alpha")),
+    SettingsGroup("andocken", "Andocken", listOf("rand", "andock-abstand", "abstand", "einrasten")),
     SettingsGroup("titelleiste", "Titelleiste", listOf("streifen", "verschieben")),
     SettingsGroup("merken", "Größe und Position merken", listOf("fensterlage", "gemerkt", "löschen", "bounds")),
 )
@@ -115,32 +111,36 @@ fun WindowSettingsPanel(jumpTo: String? = null) {
         Text("Gilt für das Hauptfenster und das Player-Fenster.", style = MaterialTheme.typography.bodySmall)
 
         SettingsGroupBlock(find, "transparenz") {
-        Text("Transparenz: ${(alpha * 100).roundToInt()} %")
-        Slider(
+        SettingsHeading("Transparenz")
+        SettingsSlider(
+            title = "Sichtbarkeit",
+            valueText = "${(alpha * 100).roundToInt()} %",
             value = alpha,
-            onValueChange = { alpha = WindowGeometry.clampAlpha(it); applyAlpha(alpha) },
-            onValueChangeFinished = { WindowPrefs.setAlpha(context, alpha) },
-            valueRange = 0.2f..1f,
+            range = 0.2f..1f,
+            onChange = { alpha = WindowGeometry.clampAlpha(it); applyAlpha(alpha) },
+            onDone = { WindowPrefs.setAlpha(context, alpha) },
+            hint = "Je kleiner der Wert, desto durchsichtiger sind die Fenster.",
         )
-        Hint("Wirkt sofort auf offene Fenster; die Kugel (verkleinertes Fenster) folgt ebenfalls.")
+        SettingsHint("Wirkt sofort auf offene und auf verkleinerte Fenster.")
         ResetButton {
             alpha = 1f; WindowPrefs.setAlpha(context, 1f); applyAlpha(1f)
         }
 
         }
         SettingsGroupBlock(find, "andocken") {
-        SwitchRow("Andocken an Bildschirmrand", dock, hint = "Fenster rasten am Rand ein, wenn du sie nah daran loslässt.") {
+        SwitchRow("Am Bildschirmrand einrasten", dock, hint = "Fenster rasten am Rand ein, wenn du sie nah daran loslässt.") {
             dock = it; WindowPrefs.setDock(context, it); applyDock(it, threshold.roundToInt())
         }
-        Text("Andock-Abstand: ${threshold.roundToInt()} dp")
-        Slider(
+        SettingsSlider(
+            title = "Andock-Abstand",
+            valueText = SettingsBitsLogic.percentOf(threshold.roundToInt(), WindowPrefs.DEFAULT_THRESHOLD_DP),
             value = threshold,
-            onValueChange = { threshold = it; applyDock(dock, it.roundToInt()) },
-            onValueChangeFinished = { WindowPrefs.setDockThresholdDp(context, threshold.roundToInt()) },
-            valueRange = WindowPrefs.MIN_THRESHOLD_DP.toFloat()..WindowPrefs.MAX_THRESHOLD_DP.toFloat(),
+            range = WindowPrefs.MIN_THRESHOLD_DP.toFloat()..WindowPrefs.MAX_THRESHOLD_DP.toFloat(),
+            onChange = { threshold = it; applyDock(dock, it.roundToInt()) },
+            onDone = { WindowPrefs.setDockThresholdDp(context, threshold.roundToInt()) },
+            hint = if (dock) "Je größer der Wert, desto früher rastet ein Fenster am Rand ein." else "Wirkt nur, wenn das Einrasten eingeschaltet ist.",
             enabled = dock,
         )
-        Hint("Beim Loslassen rastet ein Fenster ein, wenn es näher als dieser Abstand an einem Rand liegt. Wirkt sofort auf offene Fenster.")
         ResetButton {
             dock = true; threshold = WindowPrefs.DEFAULT_THRESHOLD_DP.toFloat()
             WindowPrefs.setDock(context, true)
@@ -150,14 +150,12 @@ fun WindowSettingsPanel(jumpTo: String? = null) {
 
         }
         SettingsGroupBlock(find, "titelleiste") {
-        SwitchRow("Titelleiste anzeigen", titleBar) { titleBar = it; WindowPrefs.setTitleBar(context, it) }
-        Hint("Ohne Titelleiste bleibt nur ein schmaler Streifen zum Verschieben. Wirkt sofort auf offene Fenster.")
+        SwitchRow("Titelleiste anzeigen", titleBar, hint = "Ohne Titelleiste bleibt nur ein schmaler Streifen zum Verschieben. Wirkt sofort auf offene Fenster.") { titleBar = it; WindowPrefs.setTitleBar(context, it) }
         ResetButton { titleBar = true; WindowPrefs.setTitleBar(context, true) }
 
         }
         SettingsGroupBlock(find, "merken") {
-        SwitchRow("Größe und Position merken", rememberB) { rememberB = it; WindowPrefs.setRememberBounds(context, it) }
-        Hint("Fenster öffnen sich wieder an der zuletzt benutzten Stelle, getrennt für Haupt- und Player-Fenster. Wirkt beim nächsten Öffnen.")
+        SwitchRow("Größe und Position merken", rememberB, hint = "Fenster öffnen sich wieder an der zuletzt benutzten Stelle, getrennt für Haupt- und Player-Fenster. Wirkt beim nächsten Öffnen.") { rememberB = it; WindowPrefs.setRememberBounds(context, it) }
         ResetButton { rememberB = true; WindowPrefs.setRememberBounds(context, true) }
         OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Gemerkte Fensterlagen löschen") }
         }
@@ -175,10 +173,6 @@ fun WindowSettingsPanel(jumpTo: String? = null) {
         )
     }
 }
-
-@Composable
-private fun Hint(text: String) =
-    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun ResetButton(onClick: () -> Unit) =

@@ -48,7 +48,7 @@ class JobOutcome(
             val text = buildString {
                 append("$verb: ${r.done}")
                 if (r.skipped > 0) append(", übersprungen ${r.skipped}")
-                if (r.errors.isNotEmpty()) append(". Fehler: ${r.errors.first()}")
+                if (r.errors.isNotEmpty()) append(". " + JobErrorText.summary(r.errors))
             }
             return JobOutcome(text, r.errors, r, failed = r.done == 0 && r.errors.isNotEmpty())
         }
@@ -120,7 +120,7 @@ object JobText {
         JobState.RUNNING -> {
             val p = info.progress
             if (p == null) "Wird gestartet …"
-            else listOf(p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+            else listOf(p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "Läuft …" }
         }
         JobState.DONE -> info.message.ifEmpty { "Fertig" }
         JobState.FAILED -> info.message.ifEmpty { "Fehlgeschlagen" }

@@ -14,6 +14,9 @@ fun interface HlsSource {
     fun open(url: String): InputStream
 }
 
+/** Fehler mit bereits verständlichem Text (wird unverändert angezeigt). */
+internal class HlsMessageException(message: String) : IOException(message)
+
 /** HTTP-Quelle mit den Angaben aus [DownloadSpec]. */
 internal class HttpHlsSource(private val spec: DownloadSpec) : HlsSource {
     private fun header(v: String?): String? = v?.takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }
@@ -29,7 +32,7 @@ internal class HttpHlsSource(private val spec: DownloadSpec) : HlsSource {
         val code = conn.responseCode
         if (code !in 200..299) {
             conn.disconnect()
-            throw IOException("Der Server antwortet mit Fehler $code")
+            throw HlsMessageException(BrowserTexts.httpFailure(code))
         }
         return object : java.io.FilterInputStream(conn.inputStream) {
             override fun close() {
@@ -59,7 +62,7 @@ object HlsJobs {
                 val n = ins.read(buf)
                 if (n < 0) break
                 out.write(buf, 0, n)
-                if (out.size() > 5 * 1024 * 1024) throw IOException("Die Wiedergabeliste ist zu groß")
+                if (out.size() > 5 * 1024 * 1024) throw HlsMessageException("Dieser Stream ist zu umfangreich und kann nicht heruntergeladen werden.")
             }
             out.toString("UTF-8")
         }
@@ -67,7 +70,7 @@ object HlsJobs {
     internal fun execute(spec: DownloadSpec, ctx: JobContext, src: HlsSource): JobOutcome {
         DownloadJobs.validate(spec.url)?.let { return JobOutcome.failed(it) }
         val dir = spec.destDir
-        if (!dir.isDirectory && !dir.mkdirs()) return JobOutcome.failed("Zielordner nicht erstellbar: ${dir.name}")
+        if (!dir.isDirectory && !dir.mkdirs()) return JobOutcome.failed("Der Ordner „${dir.name}“ konnte nicht angelegt werden. Wähle einen anderen Download-Ordner.")
         var tmp: File? = null
         try {
             var url = spec.url.trim()
@@ -82,9 +85,9 @@ object HlsJobs {
             media.encryptedMethod?.let { return JobOutcome.failed(HlsPlaylist.MSG_ENCRYPTED.format(it)) }
             if (!media.ended) return JobOutcome.failed(HlsPlaylist.MSG_LIVE)
             if (media.segments.any { it.hasByteRange }) return JobOutcome.failed(HlsPlaylist.MSG_BYTERANGE)
-            if (media.segments.size > HlsPlaylist.MAX_SEGMENTS) return JobOutcome.failed("Der Stream hat zu viele Segmente.")
+            if (media.segments.size > HlsPlaylist.MAX_SEGMENTS) return JobOutcome.failed("Dieser Stream ist zu lang und kann nicht heruntergeladen werden.")
             val parts = listOfNotNull(media.initUrl) + media.segments.map { it.url }
-            if (parts.any { DownloadJobs.validate(it) != null }) return JobOutcome.failed("Nur http und https werden unterstützt")
+            if (parts.any { DownloadJobs.validate(it) != null }) return JobOutcome.failed("Dieser Stream kann nicht heruntergeladen werden.")
 
             val base = DownloadJobs.safeName(HlsPlaylist.outputName(spec.fileName, media.initUrl != null))
             val name = FileNaming.unique(base) { File(dir, it).exists() || File(dir, "$it.part").exists() }
@@ -99,11 +102,11 @@ object HlsJobs {
                     ctx.bytes(bytes, 0L, name, i + 1, parts.size)
                 }
             }
-            if (!part.renameTo(target)) return JobOutcome.failed("Datei nicht speicherbar: $name")
+            if (!part.renameTo(target)) return JobOutcome.failed("Die Datei „$name“ konnte nicht gespeichert werden.")
             tmp = null
             return JobOutcome("Heruntergeladen: $name (${ProgressFormat.bytes(bytes)})", payload = target.absolutePath)
         } catch (e: IOException) {
-            return JobOutcome.failed("Stream-Download fehlgeschlagen: ${e.message ?: e.javaClass.simpleName}")
+            return JobOutcome.failed((e as? HlsMessageException)?.message ?: BrowserTexts.downloadFailure(e))
         } finally {
             tmp?.takeIf { it.exists() }?.delete()
         }
@@ -123,6 +126,6 @@ object HlsJobs {
                 last = e
             }
         }
-        throw last ?: IOException("Segment nicht ladbar")
+        throw last ?: IOException("Segment fehlt")
     }
 }

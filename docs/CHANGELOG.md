@@ -2,6 +2,26 @@
 
 Hinweis: Nichts davon ist auf einem echten Gerät geprüft; CI = GitHub Actions (Emulator API 34).
 
+## Runde 16 (geschrieben, nicht gebaut; nach `integration/r16-*.md`)
+Bedienbarkeit, keine neuen Funktionen. Paket 10:
+- **Privater Bereich:** sagt, was geschützt ist und was nicht; Muster werden erklärt, sehr weite Muster und Webseiten-Endungen fragen nach; „Vergessen“ und „Privaten Verlauf löschen“ nennen vorher, was gelöscht wird und was bleibt.
+- **Lecks geschlossen:** Kopiertes im Privat-Modus landet nicht mehr im normalen Zwischenablage-Verlauf; „Vergessen“ erfasst auch besuchte Ordner, die Liste des schwebenden Players und gemerkte Tonspuren; „Privaten Verlauf löschen“ erfasst auch Browser-Verlauf und besuchte Ordner; ab Android 13 kein Vorschaubild in den letzten Apps.
+- **Zwischenablage:** alles in einer scrollenden Liste, Rückfragen auch im schwebenden Fenster, Löschen und kürzere Aufbewahrung fragen nach.
+- **Texteditor:** Speicherstand sichtbar, Schutz für geteilten Text und nicht darstellbare Zeichen, Suche springt zum Treffer.
+- **Handbuch** neu geschrieben, Stand Runde 15.
+
+## Runde 15 (geschrieben; nach `integration/r15-*.md`)
+- **Privat-Modus (A, B):** getrennte Verläufe, Reiter, Lesezeichen und Datei-Zwischenablage; Sichtbarkeitsregeln für Dateien, Namensmuster und Webseiten; „Vergessen“ (automatisch und per Knopf).
+- **Navigation (C, D):** „Weitere Apps“, Wischen zwischen Ansichten, einheitliches Zurück; im Dateimanager ◀ ▶ ▲ ✎ ⌄ mit Verlauf je Reiter und gemerkter Scroll-Position.
+- **Auswahl-Modus (E, F):** Button sofort losziehen wählt Text, Bild oder einen Bereich, mit Aktionsleiste danach.
+
+## Runde 14 (geschrieben; nach `integration/r14-*.md`)
+- **Startansichten** für Dateimanager (A), Videoplayer (B, mit Fortsetzen-Karte und Einhandbedienung), Galerie (C) und Musik (D); eigene Start-Symbole und Aktionen zum Öffnen (E).
+- Barrierefreiheit: Beschreibungen, Überschriften, Tippflächen ab 48 dp.
+
+## Runde 13 (geschrieben; nach `integration/r13.md`)
+- Aktionen „Schwebender Player“ und „Screenshot-Serie“; A-B-Schleife meldet die Zeit und endet beim Titelwechsel.
+
 ## Runde 11 (läuft)
 Berichte `integration/r11-*.md` (A bis E, Downloads über die Job-Schicht, Suche/Prüfsummen im Hintergrund, Kapitel-Tasten, Flow-Menü-Editor, Medien-Editor/Viewer). Hier nicht erfasst, bis ein Lauf sie bestätigt. Emulator-Tests für die Oberfläche der Runden 5 bis 10: `Runde11SettingsTest`, `Runde11DialogsTest`, `Runde11FileManagerTest` (neu, nicht gelaufen); `SmokeTest` an die Kacheln angepasst.
 

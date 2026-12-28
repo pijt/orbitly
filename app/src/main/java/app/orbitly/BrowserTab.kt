@@ -12,7 +12,10 @@ import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
+import android.net.http.SslError
+import android.widget.Toast
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import android.view.View
@@ -145,6 +148,10 @@ class BrowserTab(
             val uri = request?.url ?: return false
             val scheme = uri.scheme ?: return false
             if (scheme == "http" || scheme == "https") {
+                if (request.isForMainFrame) {
+                    failedUrl = null
+                    mainRequest = uri.toString()
+                }
                 val uaBefore = view?.settings?.userAgentString
                 applyFor(uri.host)
                 // Host-Wechsel (z. B. Weiterleitung) ändert die Desktop-Ansicht: Anfrage mit dem
@@ -162,13 +169,19 @@ class BrowserTab(
             if (scheme != "intent" && request.hasGesture()) {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
+                }.onFailure { toast("Für diesen Link ist keine passende App installiert.") }
+            } else if (request.hasGesture()) {
+                toast("Dieser Link führt in eine andere App und kann hier nicht geöffnet werden.")
             }
             return true
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-            if (request == null || request.isForMainFrame) return null
+            if (request == null) return null
+            if (request.isForMainFrame) {
+                mainRequest = request.url.toString()
+                return null
+            }
             val url = request.url
             val h = url.host ?: return null
             if (adblockOn && AdBlocker.isBlocked(h)) {
@@ -198,20 +211,50 @@ class BrowserTab(
             progress = 100
             syncNav()
             if (site.dark && site.javascript) view?.evaluateJavascript(DARK_JS, null)
-            if (url != null && url.startsWith("http")) BrowserStore.addHistory(view?.title ?: "", url)
+            if (url != null && url.startsWith("http") && failedUrl == null) BrowserStore.addHistory(view?.title ?: "", url)
         }
 
         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
             if (view == null || request == null || !request.isForMainFrame) return
-            val failing = request.url.toString()
-            val html = errorPageHtml(failing, error?.description?.toString() ?: "Unbekannter Fehler")
-            view.loadDataWithBaseURL(failing, html, "text/html", "utf-8", failing)
+            showError(request.url.toString(), BrowserTexts.errorPage(error?.errorCode ?: 0, error?.description?.toString()))
+        }
+
+        /** Ungültiges Zertifikat: immer abbrechen, nie fortsetzen. Für die Hauptseite folgt eine Erklärung statt einer leeren Seite. */
+        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+            handler?.cancel()
+            val url = error?.url ?: return
+            if (BrowserTexts.sameAddress(url, mainRequest)) {
+                main.post { showError(url, BrowserTexts.certificatePage(error.primaryError)) }
+            }
         }
 
         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
             currentUrl = url ?: currentUrl
             syncNav()
         }
+    }
+
+    /** Zuletzt angeforderte Hauptseite (auch vom Netz-Thread gesetzt), um Zertifikatsfehler zuzuordnen. */
+    @Volatile
+    private var mainRequest: String? = null
+
+    /** Adresse hinter der gerade gezeigten Fehlerseite; null = normale Seite. */
+    private var failedUrl: String? = null
+
+    private fun showError(url: String, page: BrowserTexts.ErrorPage) {
+        failedUrl = url
+        webView.loadDataWithBaseURL(url, errorPageHtml(url, page.hint, page.title), "text/html", "utf-8", url)
+    }
+
+    private fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+
+    private fun permissionMissing(labels: List<String>) =
+        toast("Android erlaubt Orbitly keinen Zugriff auf: ${labels.joinToString(", ")}. Ändern kannst du das in den Android-Einstellungen unter Apps › Orbitly.")
+
+    /** Neu laden; auf einer Fehlerseite die eigentliche Adresse, nicht die Fehlerseite selbst. */
+    private fun reloadPage() {
+        val failed = failedUrl
+        if (failed != null) load(failed) else webView.reload()
     }
 
     private val probed = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -345,6 +388,7 @@ class BrowserTab(
                             val granted = wanted.filter { r ->
                                 WEB_TO_ANDROID.getValue(r).all { res[it] == true }
                             }
+                            if (granted.size < wanted.size) permissionMissing((wanted - granted.toSet()).map { WEB_LABEL.getValue(it) })
                             if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
                         }
                     }
@@ -369,7 +413,11 @@ class BrowserTab(
                         context,
                         listOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
                     ) { res ->
-                        main.post { callback.invoke(origin, BrowserPermLogic.locationGranted(res), false) }
+                        main.post {
+                            val ok = BrowserPermLogic.locationGranted(res)
+                            if (!ok) permissionMissing(listOf("Standort"))
+                            callback.invoke(origin, ok, false)
+                        }
                     }
                 },
             )
@@ -439,12 +487,13 @@ class BrowserTab(
         @JavascriptInterface
         fun save(base64: String?, name: String?, mime: String?) {
             if (base64 == null || base64.length > MAX_BLOB_BASE64) {
-                main.post { android.widget.Toast.makeText(context, "Download zu groß oder leer.", android.widget.Toast.LENGTH_LONG).show() }
+                main.post { toast("Die Datei ist leer oder zu groß und wurde nicht gespeichert.") }
                 return
             }
             val bytes = try {
                 Base64.decode(base64, Base64.DEFAULT)
             } catch (_: IllegalArgumentException) {
+                main.post { toast("Die Datei konnte nicht gelesen werden und wurde nicht gespeichert.") }
                 return
             }
             val fileName = (name ?: "").ifBlank { "download" }
@@ -479,35 +528,36 @@ class BrowserTab(
 
     fun load(input: String) {
         started = true
+        failedUrl = null
         val url = BrowserSettings.resolveInput(input)
         applyFor(Uri.parse(url).host)
         webView.loadUrl(url)
     }
 
     fun reloadOrStop() {
-        if (progress < 100) webView.stopLoading() else webView.reload()
+        if (progress < 100) webView.stopLoading() else reloadPage()
     }
 
     fun goBack() {
-        if (webView.canGoBack()) webView.goBack()
+        if (webView.canGoBack()) { failedUrl = null; webView.goBack() }
     }
 
     fun goForward() {
-        if (webView.canGoForward()) webView.goForward()
+        if (webView.canGoForward()) { failedUrl = null; webView.goForward() }
     }
 
     fun updateSite(value: SiteSettings) {
         if (host.isBlank()) return
         BrowserSettings.setSite(host, value)
         applyFor(host)
-        webView.reload()
+        reloadPage()
     }
 
     fun resetSite() {
         if (host.isBlank()) return
         BrowserSettings.resetSite(host)
         applyFor(host)
-        webView.reload()
+        reloadPage()
     }
 
     fun find(query: String) {
@@ -604,15 +654,16 @@ class BrowserTab(
                 ".catch(function(){});})();"
 
         /** Eigene Fehlerseite mit „Erneut versuchen“ (Link auf die fehlgeschlagene Adresse). */
-        internal fun errorPageHtml(url: String, description: String): String {
+        internal fun errorPageHtml(url: String, description: String, title: String = "Seite nicht erreichbar"): String {
             val u = htmlEscape(url)
-            return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
+            val t = htmlEscape(title)
+            return "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\">" +
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-                "<title>Seite nicht erreichbar</title></head>" +
+                "<meta name=\"color-scheme\" content=\"light dark\"><title>$t</title></head>" +
                 "<body style=\"font-family:sans-serif;margin:24px;line-height:1.5\">" +
-                "<h2>Seite nicht erreichbar</h2><p>${htmlEscape(description)}</p>" +
-                "<p style=\"word-break:break-all;color:#666\">$u</p>" +
-                "<p><a href=\"$u\" style=\"display:inline-block;padding:12px 20px;border:1px solid #888;" +
+                "<h2>$t</h2><p>${htmlEscape(description)}</p>" +
+                "<p style=\"word-break:break-all;opacity:.75\">$u</p>" +
+                "<p><a href=\"$u\" style=\"display:inline-block;padding:14px 20px;border:1px solid #888;" +
                 "border-radius:8px;text-decoration:none\">Erneut versuchen</a></p></body></html>"
         }
 

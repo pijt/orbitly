@@ -196,8 +196,9 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         pendingTap = null
         runCatching { picker?.dismiss() }
         picker = null
-        runCatching { screenPick?.cancel() }
+        runCatching { screenPick?.close() }
         screenPick = null
+        runCatching { RegionSelect.shutdown() }
         runCatching { OcrEngine.release() }
         runCatching { FlowMenu.dismiss() }
         clipboardWatcher?.stop()
@@ -222,7 +223,11 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     private fun applyVisibility() {
         if (destroyed) return
         val v = if (hiddenByRule || hiddenForCapture || hiddenForRecording) View.GONE else View.VISIBLE
-        if (v == View.GONE || hiddenByKeyboard) runCatching { FlowMenu.dismiss() }
+        if (v == View.GONE || hiddenByKeyboard) {
+            runCatching { FlowMenu.dismiss() }
+            // Der Button verliert mit dem Fenster auch den Finger: Auswahl sauber beenden statt hängen lassen.
+            runCatching { screenPick?.cancel() }
+        }
         buttonView?.visibility = if (v == View.GONE || hiddenByKeyboard) View.GONE else View.VISIBLE
         windows.toList().forEach { it.frame.visibility = v }
     }
@@ -283,6 +288,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             return false
         }
         buttonView = view
+        lastScreenSize = realScreenSize()
         view.alpha = FlowDock.alphaFor(false, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
         applyVisibility()
         scheduleIdle()
@@ -304,7 +310,24 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         super.onConfigurationChanged(newConfig)
         if (destroyed || !::wm.isInitialized) return
         runCatching { FlowMenu.dismiss() }
-        handler.post { if (!destroyed) refitAfterConfigChange() }
+        handler.post {
+            if (destroyed) return@post
+            refitAfterConfigChange()
+            cancelSelectionAfterRotation()
+        }
+    }
+
+    private var lastScreenSize: Pair<Int, Int>? = null
+
+    /** Nach dem Drehen passen gemerkte Punkte und Rahmen nicht mehr. Andere Änderungen (z. B. dunkles Design) stören nicht. */
+    private fun cancelSelectionAfterRotation() {
+        val size = realScreenSize()
+        if (size == lastScreenSize) return
+        lastScreenSize = size
+        runCatching { screenPick?.cancel() }
+        runCatching { RegionSelect.onScreenChanged() }
+        runCatching { picker?.dismiss() }
+        picker = null
     }
 
     private fun refitAfterConfigChange() {
@@ -388,8 +411,10 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 params.y = FlowDock.clampY(params.y, size, dm.heightPixels)
                 runCatching { wm.updateViewLayout(v, params) }
             }
-            v.alpha = FlowDock.alphaFor(false, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
-            scheduleIdle()
+            if (screenPick?.isActive != true) {
+                v.alpha = FlowDock.alphaFor(false, FlowPrefs.alpha(this), FlowPrefs.idleAlpha(this))
+                scheduleIdle()
+            }
         }
         val alpha = WindowPrefs.alpha(this)
         val dock = WindowPrefs.dock(this)
@@ -446,12 +471,10 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 scheduleIdle()
             }
         }
-        override fun hideForCapture(hide: Boolean) {
-            hiddenForCapture = hide
-            applyVisibility()
-        }
+        override fun hideForCapture(hide: Boolean) = setHiddenForCapture(hide)
         override fun realScreenSize() = this@OverlayService.realScreenSize()
-        override fun requestCapture() = requestCapturePermission()
+        override fun captureOrExplain() = this@OverlayService.captureOrExplain()
+        override fun vibrateRegionReady() = vibrateButton()
     }
 
     private fun startScreenPick(x: Float, y: Float): Boolean {
@@ -473,6 +496,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         var startRawY = 0f
         var startX = 0
         var startY = 0
+        var fingerId = 0
         val stroke = ArrayList<HwPoint>()
 
         val arm = Runnable {
@@ -483,20 +507,25 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         }
 
         view.setOnTouchListener { v, e ->
-            val dx = e.rawX - startRawX
-            val dy = e.rawY - startRawY
+            // Immer dem Finger folgen, der die Geste begonnen hat (rawX/rawY gälte nur für den ersten im Ereignis).
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) fingerId = e.getPointerId(0)
+            val finger = e.findPointerIndex(fingerId).coerceAtLeast(0)
+            val rawX = e.getRawX(finger)
+            val rawY = e.getRawY(finger)
+            val dx = rawX - startRawX
+            val dy = rawY - startRawY
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     handler.removeCallbacks(arm)
                     handler.removeCallbacks(idleRunnable)
                     snapAnimator?.cancel()
                     applyIdle(false)
-                    startRawX = e.rawX
-                    startRawY = e.rawY
+                    startRawX = rawX
+                    startRawY = rawY
                     startX = params.x
                     startY = params.y
                     stroke.clear()
-                    stroke.add(HwPoint(e.rawX, e.rawY))
+                    stroke.add(HwPoint(rawX, rawY))
                     state = TouchState.PENDING
                     handler.postDelayed(arm, AppSettings.longPressTimeoutMs())
                     true
@@ -507,9 +536,19 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                     if (state != TouchState.MOVING && state != TouchState.PICKING) state = TouchState.IGNORED
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    // Der führende Finger geht zuerst: Geste hier beenden, der andere übernimmt nicht.
+                    if (e.getPointerId(e.actionIndex) == fingerId) {
+                        val ended = state
+                        state = TouchState.IGNORED
+                        if (ended == TouchState.PICKING) screenPick?.release(rawX, rawY)
+                        if (ended == TouchState.MOVING) snapToEdge(v, params)
+                    }
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
                     val moved = hypot(dx, dy) > slop
-                    if (state == TouchState.PENDING || state == TouchState.SWIPING) stroke.add(HwPoint(e.rawX, e.rawY))
+                    if (state == TouchState.PENDING || state == TouchState.SWIPING) stroke.add(HwPoint(rawX, rawY))
                     when (state) {
                         TouchState.PENDING -> if (hypot(dx, dy) >= GestureTuning.effectiveSwipePx(slop, AppSettings.swipeSensitivity)) {
                             handler.removeCallbacks(arm)
@@ -520,14 +559,14 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                                 handwritingEnabled = AppSettings.handwritingEnabled,
                                 swipeDirectionAssigned = AppSettings.actionFor(dir) != GestureAction.NONE,
                             )
-                            if (pick && startScreenPick(e.rawX, e.rawY)) {
+                            if (pick && startScreenPick(rawX, rawY)) {
                                 state = TouchState.PICKING
                             } else {
                                 state = TouchState.SWIPING
                                 vibrateSwipeTick()
                             }
                         }
-                        TouchState.PICKING -> screenPick?.move(e.rawX, e.rawY)
+                        TouchState.PICKING -> screenPick?.move(rawX, rawY)
                         TouchState.ARMED -> if (moved) state = TouchState.MOVING
                         TouchState.MOVING -> {
                             params.x = startX + dx.toInt()
@@ -548,7 +587,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                             runGesture(Gesture.LONG_PRESS)
                         }
                         TouchState.SWIPING -> {
-                            stroke.add(HwPoint(e.rawX, e.rawY))
+                            stroke.add(HwPoint(rawX, rawY))
                             // Handschrift zuerst (nur belegte Zeichen, nur nicht-gerade Spuren); sonst normales Wischen.
                             val hw = if (AppSettings.handwritingEnabled) {
                                 HandwritingLogic.match(stroke, AppSettings.handwritingGlyphs(), AppSettings::handwritingAction)
@@ -570,7 +609,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                             }
                         }
                         TouchState.MOVING -> snapToEdge(v, params)
-                        TouchState.PICKING -> screenPick?.release(e.rawX, e.rawY)
+                        TouchState.PICKING -> screenPick?.release(rawX, rawY)
                         TouchState.IGNORED -> Unit
                     }
                     true
@@ -580,6 +619,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                     scheduleIdle()
                     if (state == TouchState.MOVING) snapToEdge(v, params)
                     if (state == TouchState.PICKING) screenPick?.cancel()
+                    state = TouchState.IGNORED
                     true
                 }
                 else -> false
@@ -644,8 +684,8 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             if (a11y == null) {
                 Toast.makeText(
                     this,
-                    "Bedienungshilfe von Orbitly ist nicht aktiv",
-                    Toast.LENGTH_SHORT,
+                    "Dafür die Bedienungshilfe von Orbitly einschalten (Einstellungen, Berechtigungen).",
+                    Toast.LENGTH_LONG,
                 ).show()
             } else {
                 a11y.run(action)
@@ -678,7 +718,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 }
             }
             GestureAction.BURST_SCREENSHOT -> {
-                if (!BurstScreenshot.start(
+                if (captureOrExplain() != null && !BurstScreenshot.start(
                         context = this,
                         count = RecordingSettings.burstCount,
                         intervalMs = RecordingSettings.burstIntervalMs,
@@ -686,7 +726,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 ) {
                     Toast.makeText(
                         this,
-                        "Serie nicht möglich: Aufnahme-Dienst fehlt oder es läuft schon eine Serie bzw. Aufnahme",
+                        "Es läuft schon eine Serie. Bitte warten, bis sie fertig ist.",
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -711,18 +751,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
      * neueste Bild vom CaptureService. Das Ausblenden löst ein neues Bild aus.
      */
     private fun takeScreenshot(crop: Boolean) {
-        val capture = CaptureService.instance
-        if (capture == null) {
-            Toast.makeText(
-                this,
-                "Screenshot-Dienst startet. Bitte die Bildschirmaufnahme erlauben und die Geste danach nochmal auslösen.",
-                Toast.LENGTH_LONG,
-            ).show()
-            startActivity(
-                Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            return
-        }
+        val capture = captureOrExplain() ?: return
         ScreenshotStore.watermarkPackage = FloatAccessibilityService.instance?.lastApp
         hiddenForCapture = true
         applyVisibility()
@@ -737,24 +766,24 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             if (crop || AppSettings.confirmScreenshot) {
                 CropOverlay(this, wm, bitmap).show()
             } else {
-                val uri = ScreenshotStore.save(this, bitmap)
-                Toast.makeText(
-                    this,
-                    if (uri != null) "Screenshot gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                ScreenshotStore.saveAsync(this, bitmap, recycle = true) { uri ->
+                    Toast.makeText(
+                        this,
+                        if (uri != null) "Screenshot gespeichert in Bilder/Orbitly" else ScreenshotStore.SAVE_FAILED,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }, 300)
     }
 
     private val pickerHost = object : PickerHost {
-        override fun captureReady() = CaptureService.instance != null
+        override fun captureReady() = CaptureService.instance?.isRecording == false
         override fun grab(): Bitmap? = CaptureService.instance?.grab()
-        override fun hideButton(hide: Boolean) {
-            hiddenForCapture = hide
-            applyVisibility()
+        override fun hideButton(hide: Boolean) = setHiddenForCapture(hide)
+        override fun requestCapture() {
+            captureOrExplain()
         }
-        override fun requestCapture() = requestCapturePermission()
         override fun ocrWholeScreen() = ocrTextPicker()
     }
 
@@ -764,12 +793,23 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     private fun startTextPicker() {
         val a11y = FloatAccessibilityService.instance
         if (a11y == null) {
-            Toast.makeText(this, "Für die Text-Auswahl die Bedienungshilfe einschalten", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Für die Text-Auswahl die Bedienungshilfe von Orbitly einschalten (Einstellungen, Berechtigungen).", Toast.LENGTH_LONG).show()
             return
         }
-        val boxes = a11y.readScreenText()
-        if (boxes.isEmpty()) ocrTextPicker() else openPicker(boxes)
+        if (readingScreen) return
+        readingScreen = true
+        // Nicht auf dem Hauptthread: Eine App, die nicht antwortet, würde sonst den Button blockieren.
+        Thread {
+            val boxes = runCatching { a11y.readScreenText() }.getOrDefault(emptyList())
+            handler.post {
+                readingScreen = false
+                if (destroyed) return@post
+                if (boxes.isEmpty()) ocrTextPicker() else openPicker(boxes)
+            }
+        }.start()
     }
+
+    private var readingScreen = false
 
     private fun openPicker(boxes: List<PickBox>) {
         if (boxes.isEmpty()) {
@@ -782,11 +822,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
 
     /** Texterkennung auf einem Bildschirmfoto. Braucht die Bildschirmaufnahme-Erlaubnis. */
     private fun ocrTextPicker() {
-        val capture = CaptureService.instance
-        if (capture == null) {
-            requestCapturePermission()
-            return
-        }
+        val capture = captureOrExplain() ?: return
         hiddenForCapture = true
         applyVisibility()
         handler.postDelayed({
@@ -799,42 +835,55 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             }
             // Fenster = ganzer Bildschirm (Overlay mit FLAG_LAYOUT_NO_LIMITS): echte Größe statt displayMetrics
             val (winW, winH) = realScreenSize()
-            ScreenText.recognize(bitmap, OcrGeometry.scale(bitmap.width, winW), OcrGeometry.scale(bitmap.height, winH)) {
-                openPicker(it)
+            // Bildpunkte → Bildschirmpunkte, deshalb Bildschirm durch Bild.
+            ScreenText.recognize(bitmap, OcrGeometry.scale(winW, bitmap.width), OcrGeometry.scale(winH, bitmap.height)) {
+                bitmap.recycle()
+                if (!destroyed) openPicker(it)
             }
         }, 300)
     }
 
-    @Suppress("DEPRECATION")
-    private fun realScreenSize(): Pair<Int, Int> {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val b = wm.maximumWindowMetrics.bounds
-            return b.width() to b.height()
-        }
-        val m = android.util.DisplayMetrics()
-        wm.defaultDisplay.getRealMetrics(m)
-        return m.widthPixels to m.heightPixels
-    }
+    private fun realScreenSize(): Pair<Int, Int> = ScreenPickWindow.screenSize(wm)
 
     private fun requestCapturePermission() {
         Toast.makeText(
             this,
-            "Screenshot-Dienst startet. Bitte die Bildschirmaufnahme erlauben und die Geste danach nochmal auslösen.",
+            "Dafür braucht Orbitly die Erlaubnis zur Bildschirmaufnahme. Bitte erlauben und danach nochmal versuchen.",
             Toast.LENGTH_LONG,
         ).show()
         startActivity(Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** Scrollt automatisch durch die aktuelle Seite und setzt die Bilder zusammen. Braucht die Bedienungshilfe. */
-    private fun takeLongScreenshot() {
+    /** Aufnahme-Dienst für ein Bildschirmfoto; fehlt er oder läuft eine Videoaufnahme, kommt ein Hinweis und null. */
+    internal fun captureOrExplain(): CaptureService? {
         val capture = CaptureService.instance
         if (capture == null) {
             requestCapturePermission()
-            return
+            return null
         }
+        if (capture.isRecording) {
+            Toast.makeText(
+                this,
+                "Während einer Bildschirmaufnahme sind keine Screenshots möglich. Bitte erst die Aufnahme beenden.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return null
+        }
+        return capture
+    }
+
+    /** Button und Fenster für ein Bildschirmfoto aus- und wieder einblenden. */
+    internal fun setHiddenForCapture(hidden: Boolean) {
+        hiddenForCapture = hidden
+        applyVisibility()
+    }
+
+    /** Scrollt automatisch durch die aktuelle Seite und setzt die Bilder zusammen. Braucht die Bedienungshilfe. */
+    private fun takeLongScreenshot() {
+        val capture = captureOrExplain() ?: return
         val a11y = FloatAccessibilityService.instance
         if (a11y == null) {
-            Toast.makeText(this, "Für lange Screenshots muss die Bedienungshilfe aktiv sein", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Für lange Screenshots die Bedienungshilfe von Orbitly einschalten (Einstellungen, Berechtigungen).", Toast.LENGTH_LONG).show()
             return
         }
         ScreenshotStore.watermarkPackage = a11y.lastApp
@@ -845,15 +894,16 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 hiddenForCapture = false
                 applyVisibility()
                 if (bitmap == null) {
-                    Toast.makeText(this, "Langer Screenshot fehlgeschlagen", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Der lange Screenshot hat nicht geklappt, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
                 } else {
                     // Speichern kann bei großen Bildern Sekunden dauern, deshalb nicht auf dem Hauptthread.
                     Thread {
                         val uri = ScreenshotStore.save(this, bitmap)
+                        bitmap.recycle()
                         handler.post {
                             Toast.makeText(
                                 this,
-                                if (uri != null) "Langer Screenshot gespeichert in Bilder/Orbitly" else "Speichern fehlgeschlagen",
+                                if (uri != null) "Langer Screenshot gespeichert in Bilder/Orbitly" else ScreenshotStore.SAVE_FAILED,
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -1025,7 +1075,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             context = this,
             params = params,
             wm = wm,
-            headerPx = dp(44),
+            headerPx = dp(48),
             cornerPx = dp(40),
             minWidthPx = dp(240),
             minHeightPx = dp(200),

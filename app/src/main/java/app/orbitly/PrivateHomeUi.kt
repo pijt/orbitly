@@ -1,26 +1,37 @@
 package app.orbitly
 
+import android.app.Activity
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -31,7 +42,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,10 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.gestures.detectTapGestures
 
 /** Versteckter Einstieg: langes Drücken auf die Überschrift öffnet den privaten Bereich. */
 fun Modifier.privateEntry(context: Context): Modifier = this.pointerInput(Unit) {
@@ -73,25 +87,70 @@ object PrivateHome {
     }
 }
 
+/**
+ * Solange der Privat-Modus an ist, zeigt die Übersicht der letzten Apps kein Vorschaubild der Orbitly-Seiten
+ * (ab Android 13). Beim Fortsetzen einer Seite wird der aktuelle Modus übernommen.
+ */
+private object PrivateRecentsGuard : Application.ActivityLifecycleCallbacks {
+    private var installed = false
+
+    fun install(app: Application) {
+        if (installed) return
+        installed = true
+        app.registerActivityLifecycleCallbacks(this)
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!PrivateMode.active)
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivityStopped(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    override fun onActivityDestroyed(activity: Activity) = Unit
+}
+
 class PrivateHomeActivity : ComponentActivity() {
+    /** Zählt jedes Fortsetzen: der Dateimanager kann private Ordner inzwischen geändert haben. */
+    private var resumes by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppSettings.load(this)
         PrivateMode.enter()
+        PrivateRecentsGuard.install(application)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContent {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    PrivateHomeScreen(onLeave = { PrivateBrowser.wipe(); PrivateMode.leave(); Forget.purgeOnLeave(applicationContext); finish() })
+                    PrivateHomeScreen(
+                        onLeave = { PrivateMode.leaveAndClean(this@PrivateHomeActivity); finish() },
+                        refresh = resumes,
+                    )
                 }
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (!PrivateMode.active) {
+            // Inzwischen woanders beendet (Dateimanager): hier nicht weiter „aktiv“ anzeigen, sondern sauber abschließen.
+            PrivateMode.leaveAndClean(this)
+            finish()
+            return
+        }
+        resumes++
+    }
 }
 
 @Composable
-fun PrivateHomeScreen(onLeave: () -> Unit) {
+fun PrivateHomeScreen(onLeave: () -> Unit, refresh: Int = 0) {
     val ctx = LocalContext.current
     var folders by remember { mutableStateOf(PrivateAreas.all()) }
+    LaunchedEffect(refresh) { folders = PrivateAreas.all() }
     var iconOn by remember { mutableStateOf(PrivateHome.launcherIconOn(ctx)) }
     var confirmClear by remember { mutableStateOf(false) }
 
@@ -104,7 +163,7 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
                 )
             }.getOrNull()
             if (path == null) {
-                Toast.makeText(ctx, "Dieser Ordner kann nicht als privat markiert werden.", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, "Dieser Ordner lässt sich nicht als privat markieren. Wähle einen Ordner auf dem Gerät oder der Speicherkarte.", Toast.LENGTH_LONG).show()
             } else {
                 PrivateAreas.add(ctx, path)
                 folders = PrivateAreas.all()
@@ -112,20 +171,47 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding(),
+        contentPadding = PaddingValues(16.dp),
+    ) {
         item(key = "head") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Privat", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Privat-Modus aktiv. Verlauf, Fortsetz-Positionen und Meistgenutzt werden getrennt gespeichert und tauchen im normalen Betrieb nicht auf.",
+                    "Der Privat-Modus ist an und bleibt an, auch wenn du diese Seite schließt. Er endet mit „Privat-Modus beenden“ oder wenn Orbitly neu startet.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                Button(onClick = onLeave, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Privat-Modus beenden") }
+            }
+        }
+        item(key = "scope") {
+            Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Was geschützt ist", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                Text(
+                    "Orbitly führt Verläufe, Fortsetz-Positionen und Meistgenutzt jetzt getrennt. Kopierter Text kommt nicht in den Zwischenablage-Verlauf. " +
+                        "Private Ordner und alles, was zu deinen Regeln passt, blendet Orbitly im normalen Betrieb aus.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text("Was nicht geschützt ist", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                Text(
+                    "Nichts wird verschlüsselt, verschoben oder mit einem Passwort gesichert. Andere Apps und ein angeschlossener Computer sehen die Dateien weiter. " +
+                        "Benachrichtigungen zu Downloads, Kopieren und anderen Aufgaben können Dateinamen zeigen. Ordner auf Netzlaufwerken werden nicht ausgeblendet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (Build.VERSION.SDK_INT < 33) {
+                    Text(
+                        "Auf diesem Gerät kann die Übersicht der letzten Apps ein Vorschaubild der zuletzt gezeigten Seite enthalten.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
         item(key = "apps") {
-            Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Privat öffnen", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 for (t in AppTarget.entries) {
-                    Button(
+                    OutlinedButton(
                         onClick = { if (!AppLaunch.open(ctx, t)) Toast.makeText(ctx, AppLaunchLogic.failureMessage(t), Toast.LENGTH_SHORT).show() },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     ) { Text(t.label) }
@@ -139,17 +225,21 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
                 modifier = Modifier.padding(top = 24.dp, bottom = 4.dp).semantics { heading() },
             )
             Text(
-                "Diese Ordner erscheinen im normalen Betrieb in keiner Dateiliste, Galerie, Bibliothek oder Suche. Nur im Privat-Modus sind sie sichtbar.",
+                "Diese Ordner samt Unterordnern erscheinen im normalen Betrieb in keiner Dateiliste, Galerie, Bibliothek oder Suche von Orbitly. " +
+                    "„Entfernen“ hebt nur die Markierung auf, der Ordner bleibt erhalten.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         if (folders.isEmpty()) {
-            item(key = "folders-empty") { Text("Noch keine privaten Ordner.", Modifier.padding(vertical = 8.dp)) }
+            item(key = "folders-empty") { Text("Noch keine privaten Ordner. Tippe auf „Ordner hinzufügen“.", Modifier.padding(vertical = 8.dp)) }
         } else {
-            items(folders, key = { it }) { f ->
+            items(folders, key = { "folder:$it" }) { f ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(f, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { PrivateAreas.remove(ctx, f); folders = PrivateAreas.all() }) { Text("Entfernen") }
+                    TextButton(
+                        onClick = { PrivateAreas.remove(ctx, f); folders = PrivateAreas.all() },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Markierung entfernen: $f" },
+                    ) { Text("Entfernen") }
                 }
                 HorizontalDivider()
             }
@@ -157,42 +247,56 @@ fun PrivateHomeScreen(onLeave: () -> Unit) {
         item(key = "add") {
             OutlinedButton(
                 onClick = { pick.launch(null) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 56.dp),
             ) { Text("Ordner hinzufügen") }
         }
         item(key = "hide-rules") { HideRulesPanel() }
         item(key = "icon") {
-            Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Tarn-Icon im Launcher", style = MaterialTheme.typography.titleMedium)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 24.dp)
+                    .heightIn(min = 56.dp)
+                    .toggleable(value = iconOn, role = Role.Switch, onValueChange = { on -> PrivateHome.setLauncherIcon(ctx, on); iconOn = on }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Tarn-Symbol zeigen", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Zeigt ein zusätzliches Icon mit dem Namen „Notizen“, das direkt hierher führt.",
+                        "Legt in der App-Liste ein zusätzliches Symbol mit dem Namen „Notizen“ an, das direkt hierher führt.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Switch(checked = iconOn, onCheckedChange = { on -> PrivateHome.setLauncherIcon(ctx, on); iconOn = on })
+                Switch(checked = iconOn, onCheckedChange = null)
             }
         }
         item(key = "clear") {
             OutlinedButton(
                 onClick = { confirmClear = true },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 24.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp).heightIn(min = 56.dp),
             ) { Text("Privaten Verlauf löschen") }
-        }
-        item(key = "leave") {
-            Button(
-                onClick = onLeave,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 8.dp),
-            ) { Text("Privat-Modus beenden") }
         }
     }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Privaten Verlauf löschen?") },
-            text = { Text("Zuletzt gespielt, Fortsetz-Positionen, Meistgenutzt und zuletzt geöffnete Dateien des Privat-Modus werden gelöscht.") },
+            text = {
+                Text(
+                    "Gelöscht werden aus dem Privat-Modus: zuletzt gespielt, Fortsetz-Positionen, Meistgenutzt, zuletzt geöffnete Dateien und Ordner, offene Reiter im Dateimanager, Browser-Verlauf" +
+                        (if (PrivateBrowser.supportsProfiles()) " und Cookies" else "") + ".\n\n" +
+                        "Erhalten bleiben: deine Dateien, private Ordner und Regeln, private Lesezeichen und der normale Verlauf.\n\n" +
+                        "Das lässt sich nicht rückgängig machen.",
+                    Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { PrivateMode.clearHistory(ctx); PrivateBrowser.wipe(); confirmClear = false }) { Text("Löschen") }
+                TextButton(onClick = {
+                    PrivateMode.clearHistory(ctx)
+                    PrivateBrowser.wipe()
+                    confirmClear = false
+                    Toast.makeText(ctx, "Privater Verlauf gelöscht", Toast.LENGTH_SHORT).show()
+                }) { Text("Löschen") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Abbrechen") } },
         )

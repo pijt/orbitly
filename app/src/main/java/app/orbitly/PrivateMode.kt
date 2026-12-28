@@ -16,6 +16,13 @@ object PrivateMode {
 
     fun leave() { active = false }
 
+    /** Vollständiges Beenden: privaten Browser leeren, Modus aus, danach (falls eingeschaltet) vergessen. */
+    fun leaveAndClean(context: Context) {
+        PrivateBrowser.wipe()
+        leave()
+        Forget.purgeOnLeave(context.applicationContext)
+    }
+
     /** Schlüssel bzw. Dateiname mit Zusatz, wenn der Privat-Modus aktiv ist. */
     fun scopedKey(key: String): String = if (active) key + "_priv" else key
 
@@ -27,9 +34,15 @@ object PrivateMode {
         val e = ps.edit()
         for (k in ps.all.keys) if (k.startsWith(PRIVATE_POS) || k.startsWith(PRIVATE_TS)) e.remove(k)
         e.apply()
-        app.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE).edit().remove("fm_recent_files_priv").apply()
+        app.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE).edit()
+            .remove("fm_recent_files_priv").remove("fm_nav_recent_folders_priv").apply()
         for (scope in listOf("video", "music", "gallery", "files")) app.deleteSharedPreferences("usage_${scope}_priv")
         FilePrivateStore.clearHistory(app)
+        // BrowserStore wählt die Datenbank nach dem Modus: nur im Privat-Modus trifft das den privaten Verlauf.
+        if (active) {
+            BrowserStore.init(app)
+            BrowserStore.clearHistory()
+        }
     }
 
     const val PRIVATE_POS = "player_ppos_"

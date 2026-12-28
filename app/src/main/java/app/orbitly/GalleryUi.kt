@@ -5,11 +5,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,8 +33,10 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,11 +47,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +67,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,6 +85,7 @@ private val SetSaver = Saver<Set<String>, ArrayList<String>>(
  * Galerie-Startseite: Alben, Alle, Zuletzt; Sortierung; Mehrfachauswahl (Teilen/Löschen mit Rückfrage).
  * Der Zustand der Ansicht (Auswahl, Album, Ansicht) überlebt Drehen. Laden, Rechte und Intents liegen in der Activity.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
     media: List<GalleryItem>,
@@ -144,23 +151,6 @@ fun GalleryScreen(
                         GalleryLogic.selectionTitle(selected.size),
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    BarButton(
-                        text = "Alle",
-                        description = "Alle ${visible.size} sichtbaren auswählen",
-                        onClick = { selected = GalleryLogic.selectAll(visible) },
-                    )
-                    BarButton(
-                        text = "Teilen",
-                        description = "Auswahl teilen",
-                        onClick = { onShare(visible.filter { it.uri in selected }) },
-                    )
-                    BarButton(
-                        text = "Löschen",
-                        description = "Auswahl löschen",
-                        onClick = { confirmDelete = visible.filter { it.uri in selected } },
                     )
                 }
                 albumKey != null -> {
@@ -182,31 +172,57 @@ fun GalleryScreen(
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
                     )
-                    if (view != GalleryView.RECENT) SortButton(sort = sort, open = sortMenu, onOpenChange = { sortMenu = it }, onSortChange = onSortChange)
-                    AppNavMoreApps(current = AppTarget.GALLERY)
-                    Box {
-                        BarButton(
-                            text = "Optionen",
-                            description = "Galerie-Optionen",
-                            onClick = { optionsMenu = true },
+                }
+            }
+        }
+
+        // --- Aktionen in eigener Zeile: bricht bei schmalem Display oder großer Schrift um, statt Titel und Anzahl zu verdrängen ---
+        if (selecting) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                BarButton(
+                    text = "Alle auswählen",
+                    description = "Alle ${visible.size} sichtbaren auswählen",
+                    onClick = { selected = GalleryLogic.selectAll(visible) },
+                )
+                BarButton(
+                    text = "Teilen",
+                    description = "Auswahl teilen",
+                    onClick = { onShare(visible.filter { it.uri in selected }) },
+                )
+                Spacer(Modifier.size(16.dp))
+                BarButton(
+                    text = "Löschen",
+                    description = "Auswahl löschen",
+                    danger = true,
+                    onClick = { confirmDelete = visible.filter { it.uri in selected } },
+                )
+            }
+        } else if (albumKey == null) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                if (view != GalleryView.RECENT) SortButton(sort = sort, open = sortMenu, onOpenChange = { sortMenu = it }, onSortChange = onSortChange)
+                AppNavMoreApps(current = AppTarget.GALLERY)
+                Box {
+                    BarButton(
+                        text = "Optionen",
+                        description = "Galerie-Optionen",
+                        onClick = { optionsMenu = true },
+                    )
+                    DropdownMenu(expanded = optionsMenu, onDismissRequest = { optionsMenu = false }) {
+                        OptionItem(
+                            text = "Startansicht: Alben",
+                            on = startView == GalleryView.ALBUMS,
+                            onClick = { onStartViewChange(GalleryView.ALBUMS); optionsMenu = false },
                         )
-                        DropdownMenu(expanded = optionsMenu, onDismissRequest = { optionsMenu = false }) {
-                            OptionItem(
-                                text = "Startansicht: Alben",
-                                on = startView == GalleryView.ALBUMS,
-                                onClick = { onStartViewChange(GalleryView.ALBUMS); optionsMenu = false },
-                            )
-                            OptionItem(
-                                text = "Startansicht: Alle",
-                                on = startView == GalleryView.ALL,
-                                onClick = { onStartViewChange(GalleryView.ALL); optionsMenu = false },
-                            )
-                            OptionItem(
-                                text = "Versteckte Ordner zeigen",
-                                on = showHidden,
-                                onClick = { onShowHiddenChange(!showHidden); optionsMenu = false },
-                            )
-                        }
+                        OptionItem(
+                            text = "Startansicht: Alle",
+                            on = startView == GalleryView.ALL,
+                            onClick = { onStartViewChange(GalleryView.ALL); optionsMenu = false },
+                        )
+                        OptionItem(
+                            text = "Versteckte Ordner zeigen",
+                            on = showHidden,
+                            onClick = { onShowHiddenChange(!showHidden); optionsMenu = false },
+                        )
                     }
                 }
             }
@@ -246,11 +262,18 @@ fun GalleryScreen(
         // --- Inhalt ---
         val shown = if (inAlbumList) null else visible
         val swipeViews = GalleryView.values()
+        // Position in Albumliste und Ansichten merken: Zurück aus einem Album landet wieder an derselben Stelle.
+        val gridStates = rememberSaveableStateHolder()
+        // Die Wischgeste behält ihre erste Funktion; deshalb hier den Zustand lesen, nicht den Wert dieser Zusammensetzung.
+        fun swipeTo(delta: Int) {
+            val current = swipeViews.indexOfFirst { it.name == viewName }.coerceAtLeast(0)
+            AppNavLogic.neighbour(current, swipeViews.size, delta)?.let { viewName = swipeViews[it].name }
+        }
         Box(
             Modifier.fillMaxSize().appNavSwipe(
                 enabled = !selecting && albumKey == null,
-                onPrev = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, -1)?.let { viewName = swipeViews[it].name } },
-                onNext = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, 1)?.let { viewName = swipeViews[it].name } },
+                onPrev = { swipeTo(-1) },
+                onNext = { swipeTo(1) },
             )
         ) {
         when {
@@ -261,12 +284,21 @@ fun GalleryScreen(
                 Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    GalleryLogic.emptyText(view = view, inAlbum = albumKey != null, filterActive = filterActive),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        GalleryLogic.emptyText(view = view, inAlbum = albumKey != null, filterActive = filterActive),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                    val hint = GalleryLogic.emptyHint(inAlbum = albumKey != null, filterActive = filterActive, partialAccess = partialAccess)
+                    if (hint.isNotEmpty()) Text(hint, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                }
             }
-            else -> {
+            else -> Column(Modifier.fillMaxSize()) {
                 val count = if (inAlbumList) {
                     GalleryLogic.countLabel(
                         images = albums.sumOf { it.imageCount },
@@ -280,7 +312,7 @@ fun GalleryScreen(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
-                key(view, albumKey) {
+                gridStates.SaveableStateProvider("${view.name}|${albumKey.orEmpty()}") {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(GalleryLogic.CELL_MIN_DP.dp),
                         state = rememberLazyGridState(),
@@ -342,6 +374,7 @@ fun GalleryScreen(
                         onDelete(toDelete)
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) { Text("Löschen") }
             },
             dismissButton = {
@@ -352,9 +385,10 @@ fun GalleryScreen(
 }
 
 @Composable
-private fun BarButton(text: String, description: String, onClick: () -> Unit) {
+private fun BarButton(text: String, description: String, danger: Boolean = false, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
+        colors = if (danger) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error) else ButtonDefaults.textButtonColors(),
         modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).semantics { contentDescription = description },
     ) { Text(text, maxLines = 1) }
 }
@@ -454,10 +488,11 @@ private fun MediaCell(
                         if (isSelected) MaterialTheme.colorScheme.primary else Color(0x66000000),
                         CircleShape,
                     )
+                    .border(2.dp, Color.White, CircleShape)
                     .clearAndSetSemantics { },
                 contentAlignment = Alignment.Center,
             ) {
-                if (isSelected) Text("✓", color = Color.White, fontSize = 14.sp)
+                if (isSelected) Text("✓", color = MaterialTheme.colorScheme.onPrimary, fontSize = 14.sp)
             }
         }
     }
@@ -519,7 +554,7 @@ private fun GalleryThumb(item: GalleryItem, modifier: Modifier = Modifier) {
 @Composable
 fun GalleryPermissionPrompt(permanentlyDenied: Boolean, onRequest: () -> Unit, onOpenSettings: () -> Unit, onClose: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

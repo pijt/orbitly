@@ -47,12 +47,12 @@ object BackupLogic {
     fun parse(json: String): Map<String, Map<String, Any>> {
         try {
             val root = JSONObject(json)
-            if (!root.has("version") || !root.has("prefs")) throw InvalidBackup("Das ist keine Sicherung von Orbitly.")
-            if (root.optInt("version", -1) != VERSION) throw InvalidBackup("Diese Sicherung hat eine unbekannte Version.")
+            if (!root.has("version") || !root.has("prefs")) throw InvalidBackup("Das ist keine Sicherung von Orbitly. Wähle eine Datei, deren Name mit „orbitly-sicherung“ beginnt.")
+            if (root.optInt("version", -1) != VERSION) throw InvalidBackup("Diese Sicherung stammt aus einer anderen Version von Orbitly und kann hier nicht gelesen werden.")
             val files = root.getJSONObject("prefs")
             val out = LinkedHashMap<String, Map<String, Any>>()
             for (file in files.keys()) {
-                if (!isAppPrefs(file)) throw InvalidBackup("Die Sicherung enthält einen ungültigen Dateinamen: $file")
+                if (!isAppPrefs(file)) throw InvalidBackup("Die Sicherung ist beschädigt und wurde nicht übernommen (sie enthält einen ungültigen Dateinamen).")
                 val o = files.getJSONObject(file)
                 val values = LinkedHashMap<String, Any>()
                 for (key in o.keys()) {
@@ -64,14 +64,14 @@ object BackupLogic {
                         "float" -> e.getDouble("v").toFloat()
                         "boolean" -> e.getBoolean("v")
                         "stringset" -> e.getJSONArray("v").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
-                        else -> throw InvalidBackup("Die Sicherung enthält einen unbekannten Werttyp bei $file / $key.")
+                        else -> throw InvalidBackup("Die Sicherung ist beschädigt und wurde nicht übernommen (unbekannter Werttyp).")
                     }
                 }
                 out[file] = values
             }
             return out
         } catch (e: JSONException) {
-            throw InvalidBackup("Die Datei ist keine gültige Sicherung (kein lesbares JSON oder Felder fehlen).")
+            throw InvalidBackup("Die Datei ist keine gültige Sicherung oder sie ist beschädigt. Wähle eine Datei, deren Name mit „orbitly-sicherung“ beginnt.")
         }
     }
 }

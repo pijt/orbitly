@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import android.webkit.CookieManager
 import android.webkit.URLUtil
+import android.webkit.WebSettings
 import android.widget.Toast
 import android.media.MediaScannerConnection
 import java.io.File
@@ -34,7 +35,7 @@ object Downloader {
         if (dir == default) return null
         val f = File(dir)
         if (DownloadTargetLogic.ensureWritableDir(f)) return f
-        toast(context, "Der Ordner $dir ist nicht beschreibbar. Die Datei wird in Downloads/Orbitly gespeichert.")
+        toast(context, "In den gewählten Ordner kann nicht gespeichert werden. Die Datei kommt nach Downloads/Orbitly.")
         return null
     }
 
@@ -51,6 +52,9 @@ object Downloader {
                 if (path != null) {
                     runCatching { MediaScannerConnection.scanFile(app, arrayOf(path), null, null) }
                 }
+                if (info.state == JobState.DONE && path != null) {
+                    toast(app, "Download fertig. Gespeichert in: ${DownloadsLogic.friendlyFolder(path)}")
+                }
                 if (info.state == JobState.FAILED) toast(app, info.message.ifEmpty { "Download fehlgeschlagen." })
             },
         )
@@ -66,6 +70,18 @@ object Downloader {
         JobRunner.shared.dismiss(oldId)
         DownloadRegistry.remove(oldId)
         startJob(context, spec)
+        return true
+    }
+
+    /**
+     * Startet einen fehlgeschlagenen System-Download neu; der alte Eintrag verschwindet erst, wenn der neue läuft.
+     * Die ursprüngliche Herkunftsseite (Referer) ist nicht mehr bekannt.
+     */
+    fun retryDownload(context: Context, item: DownloadItem): Boolean {
+        val url = validHttpUrl(item.url) ?: return false
+        val ua = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
+        if (!enqueue(context, url, ua, null, null, nameOverride = item.title, skipAsk = true)) return false
+        runCatching { (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(item.id) }
         return true
     }
 
@@ -94,7 +110,7 @@ object Downloader {
                 true
             } catch (e: Exception) {
                 DownloadPending.take(id)
-                Toast.makeText(context, "Die Abfrage konnte nicht angezeigt werden.", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "Der Download wurde nicht gestartet: Die Frage nach Name und Ordner konnte nicht angezeigt werden.", Toast.LENGTH_LONG).show()
                 false
             }
         }
@@ -219,7 +235,7 @@ object Downloader {
                         DownloadTargetActivity.start(context.applicationContext, id)
                     } catch (e: Exception) {
                         DownloadPending.take(id)
-                        toast(context, "Die Abfrage konnte nicht angezeigt werden.")
+                        toast(context, "Der Download wurde nicht gestartet: Die Frage nach Name und Ordner konnte nicht angezeigt werden.")
                     }
                 }
             } catch (e: Exception) {
@@ -233,10 +249,10 @@ object Downloader {
                 val target = File(custom, DownloadTargetLogic.uniqueName(fileName) { File(custom, it).exists() })
                 target.outputStream().use { it.write(bytes) }
                 runCatching { MediaScannerConnection.scanFile(context.applicationContext, arrayOf(target.path), arrayOf(m), null) }
-                toast(context, "Gespeichert: ${target.path}")
+                toast(context, "${target.name} gespeichert in: ${DownloadsLogic.friendlyFolder(target.path)}")
                 return Uri.fromFile(target)
             } catch (e: Exception) {
-                toast(context, "Speichern in ${custom.path} nicht möglich. Die Datei wird in Downloads/Orbitly gespeichert.")
+                toast(context, "In den gewählten Ordner kann nicht gespeichert werden. Die Datei kommt nach Downloads/Orbitly.")
             }
         }
         return try {
@@ -258,7 +274,7 @@ object Downloader {
                 runCatching { resolver.delete(target, null, null) }
                 throw e
             }
-            toast(context, "Gespeichert: $fileName")
+            toast(context, "$fileName gespeichert in: Downloads/Orbitly")
             target
         } catch (e: Exception) {
             toast(context, errorText(e))
@@ -290,7 +306,7 @@ object Downloader {
         is SecurityException -> "Download nicht möglich: Der Speicherort ist nicht erlaubt."
         is IllegalArgumentException -> "Download nicht möglich: Die Adresse ist ungültig."
         is IllegalStateException -> "Download nicht möglich: Der Download-Dienst ist gerade nicht verfügbar."
-        else -> "Download nicht möglich: ${e.message ?: "unbekannter Fehler"}"
+        else -> "Download nicht möglich. Versuche es später erneut."
     }
 
     /** Entfernt Pfadanteile und unzulässige Zeichen; nie leer. */

@@ -24,6 +24,10 @@ object BrowserPermLogic {
     /** Rechte, die noch fehlen. */
     fun missing(needed: List<String>, granted: (String) -> Boolean): List<String> = needed.filterNot(granted)
 
+    /** Ergebnis für alle [needed]: schon vorhandene Rechte gelten, abgefragte ([missing]) nur bei Zustimmung. */
+    fun merge(needed: List<String>, missing: List<String>, results: Map<String, Boolean>): Map<String, Boolean> =
+        needed.associateWith { it !in missing || results[it] == true }
+
     /** Standort gilt als erlaubt, wenn mindestens eines der beiden Rechte gewährt ist. */
     fun locationGranted(results: Map<String, Boolean>): Boolean = results.values.any { it }
 
@@ -92,7 +96,8 @@ class BrowserPermissionActivity : ComponentActivity() {
                 return
             }
             pendingCallback?.invoke(emptyMap())
-            pendingCallback = callback
+            // Schon erteilte Rechte mitmelden, sonst gälte z. B. die Kamera als verweigert, wenn nur das Mikrofon fehlt.
+            pendingCallback = { res -> callback(BrowserPermLogic.merge(perms, missing, res)) }
             pendingPerms = missing.toTypedArray()
             try {
                 context.startActivity(

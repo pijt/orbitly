@@ -43,7 +43,23 @@ class GalleryHomeActivity : ComponentActivity() {
     /** Zählt hoch, wenn neu geladen werden soll (onResume, nach Löschen). */
     private var reloadTick by mutableIntStateOf(0)
 
-    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+    /** Für die Rückmeldung nach der System-Rückfrage: dort angefragte und vorher schon gelöschte Dateien. */
+    private var pendingAsked = 0
+    private var pendingDeleted = 0
+
+    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val asked = pendingAsked
+        if (asked > 0) {
+            val ok = result.resultCode == RESULT_OK
+            val text = GalleryLogic.deleteResult(
+                deleted = pendingDeleted + if (ok) asked else 0,
+                failed = if (ok) 0 else asked,
+                cancelled = !ok,
+            )
+            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        }
+        pendingAsked = 0
+        pendingDeleted = 0
         reloadTick++
     }
 
@@ -87,7 +103,7 @@ class GalleryHomeActivity : ComponentActivity() {
     private fun share(items: List<GalleryItem>) {
         val chooser = GalleryStore.shareIntent(items) ?: return
         runCatching { startActivity(chooser) }
-            .onFailure { Toast.makeText(this, "Teilen nicht möglich", Toast.LENGTH_LONG).show() }
+            .onFailure { Toast.makeText(this, "Teilen hat nicht geklappt. Wähle weniger Dateien aus und versuche es noch einmal.", Toast.LENGTH_LONG).show() }
     }
 
     private fun delete(items: List<GalleryItem>) {
@@ -100,16 +116,18 @@ class GalleryHomeActivity : ComponentActivity() {
                         MediaStore.createDeleteRequest(contentResolver, failed.map { Uri.parse(it.uri) }).intentSender
                     }.getOrNull()
                     if (sent != null) {
+                        pendingAsked = failed.size
+                        pendingDeleted = items.size - failed.size
                         deleteRequest.launch(IntentSenderRequest.Builder(sent).build())
                         return@launch
                     }
                 }
-                Toast.makeText(
-                    this@GalleryHomeActivity,
-                    if (failed.size == 1) "1 Datei konnte nicht gelöscht werden" else "${failed.size} Dateien konnten nicht gelöscht werden",
-                    Toast.LENGTH_LONG,
-                ).show()
             }
+            Toast.makeText(
+                this@GalleryHomeActivity,
+                GalleryLogic.deleteResult(deleted = items.size - failed.size, failed = failed.size),
+                Toast.LENGTH_LONG,
+            ).show()
             reloadTick++
         }
     }

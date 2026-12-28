@@ -1,8 +1,11 @@
 package app.orbitly
 
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -31,6 +34,12 @@ class CaptureRequestActivity : ComponentActivity() {
                 .putExtra(CaptureService.EXTRA_RESULT_CODE, result.resultCode)
                 .putExtra(CaptureService.EXTRA_DATA, data)
             ContextCompat.startForegroundService(this, intent)
+        } else {
+            Toast.makeText(
+                this,
+                "Ohne diese Erlaubnis sind keine Screenshots und Bildschirmaufnahmen möglich.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
         finish()
     }
@@ -47,7 +56,13 @@ class CaptureRequestActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) {
             val manager = getSystemService(MediaProjectionManager::class.java)
-            launcher.launch(manager.createScreenCaptureIntent())
+            // Ab Android 14 ließe sich sonst „eine einzelne App“ wählen; dann passen Ausschnitte nicht zum Bildschirm.
+            val request = if (Build.VERSION.SDK_INT >= 34) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                manager.createScreenCaptureIntent()
+            }
+            launcher.launch(request)
         }
     }
 }

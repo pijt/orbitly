@@ -80,12 +80,12 @@ object AnalysisJobs {
                     }
                     entries += ChecksumEntry(f.absolutePath, hex)
                 } catch (e: IOException) {
-                    entries += ChecksumEntry(f.absolutePath, null, e.message ?: "nicht lesbar")
+                    entries += ChecksumEntry(f.absolutePath, null, JobErrorText.describe(e))
                 }
             }
             val bad = entries.count { it.hex == null }
             JobOutcome(
-                "${algorithm.label}: ${entries.size - bad} Dateien berechnet" + if (bad > 0) ", $bad nicht lesbar" else "",
+                "${algorithm.label}: ${entries.size - bad} ${if (entries.size - bad == 1) "Datei" else "Dateien"} berechnet" + if (bad > 0) ", $bad nicht lesbar" else "",
                 errors = entries.filter { it.hex == null }.map { "${File(it.path).name}: ${it.error}" },
                 payload = entries,
             )
@@ -110,7 +110,7 @@ object AnalysisJobs {
             val cands = files.mapIndexed { i, f ->
                 ctx.throwIfCancelled()
                 if (needMeta) {
-                    ctx.items(i, files.size, "Metadaten: ${f.name}")
+                    ctx.items(i, files.size, "Datei wird gelesen: ${f.name}")
                     val m = metaOf(f.path)
                     DupCandidate(f, m.durationMs, m.width, m.height)
                 } else {
@@ -121,7 +121,7 @@ object AnalysisJobs {
             var done = 0
             val groups = DuplicateFinderLogic.group(cands, criteria) { cand ->
                 ctx.throwIfCancelled()
-                ctx.items(done, total, "Prüfsumme: ${cand.item.name}")
+                ctx.items(done, total, "Inhalt wird verglichen: ${cand.item.name}")
                 val h = try {
                     DuplicateFinderLogic.sha256(FileInputStream(cand.item.path)) { ctx.throwIfCancelled() }
                 } catch (e: IOException) {

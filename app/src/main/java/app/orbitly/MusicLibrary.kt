@@ -127,11 +127,13 @@ object MusicLogic {
         }
     )
 
+    fun albumCount(n: Int): String = if (n == 1) "1 Album" else "$n Alben"
+
     /** Interpreten; Titel nach Album, Titelnummer. */
     fun artists(list: List<MusicTrack>): List<MusicGroup> = byName(
         list.groupBy { it.artist.lowercase() }.map { (key, ts) ->
             val ordered = sortTracks(ts, MusicSort(MusicSortKey.ALBUM))
-            MusicGroup(key, ordered.first().artist, "${ordered.map { it.album.lowercase() }.distinct().size} Alben", ordered)
+            MusicGroup(key, ordered.first().artist, albumCount(ordered.map { it.album.lowercase() }.distinct().size), ordered)
         }
     )
 
@@ -152,6 +154,18 @@ object MusicLogic {
 
     /** Zweite Zeile eines Titels: "Interpret · Album" (gleiche Teile nur einmal). */
     fun trackSubtitle(t: MusicTrack): String = listOf(t.artist, t.album).distinct().joinToString(" · ")
+
+    /** Wort zum Zustand des aktuellen Titels (Liste und Mini-Player). */
+    fun stateWord(playing: Boolean): String = if (playing) "Läuft gerade" else "Pausiert"
+
+    /** Zweite Zeile in der Liste; beim aktuellen Titel steht der Zustand davor. [playing] = null: nicht der aktuelle Titel. */
+    fun withState(subtitle: String?, playing: Boolean?): String =
+        listOfNotNull(playing?.let { stateWord(it) }, subtitle?.takeIf { it.isNotBlank() }).joinToString(" · ")
+
+    /** Hinweis, wenn Dateien einer gespeicherten Liste fehlen. */
+    fun missingText(missing: Int): String =
+        if (missing == 1) "1 Datei der Liste fehlt und wird übersprungen."
+        else "$missing Dateien der Liste fehlen und werden übersprungen."
 
     /** Zufällige Reihenfolge; mit festem [random] reproduzierbar. */
     fun shuffled(list: List<MusicTrack>, random: Random = Random()): List<MusicTrack> =

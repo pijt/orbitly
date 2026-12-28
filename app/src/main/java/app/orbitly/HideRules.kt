@@ -49,6 +49,45 @@ object HideRulesLogic {
         }
     }
 
+    /** Wie viele feste Zeichen (ohne `*`, `?`, Punkt, Leerraum) ein Muster mindestens braucht, um nicht als sehr weit zu gelten. */
+    private const val MIN_LITERALS = 3
+
+    private fun literals(pattern: String): Int = pattern.count { it != '*' && it != '?' && it != '.' && !it.isWhitespace() }
+
+    /** „*.mp4“ → „.mp4“; null, wenn das Muster keine reine Endung ist. */
+    private fun suffixOf(pattern: String): String? {
+        val rest = if (pattern.startsWith("*.")) pattern.substring(1) else pattern
+        return rest.takeIf { it.startsWith(".") && !isGlob(it) && literals(it) > 0 }
+    }
+
+    /** Sehr weit gefasst: trifft (fast) alle Namen, z. B. „*“, „*.*“, „*a*“ oder ein einzelner Buchstabe. Reine Endungen gelten nicht als weit. */
+    fun isBroadPattern(pattern: String): Boolean {
+        val p = pattern.trim()
+        if (p.isEmpty() || p.startsWith(".") && !isGlob(p) || suffixOf(p) != null) return false
+        if (isGlob(p) && '*' !in p) return false
+        return literals(p) < MIN_LITERALS
+    }
+
+    /** Sagt in einem Satz, was ein Muster trifft. */
+    fun describePattern(pattern: String): String {
+        val p = pattern.trim()
+        val suffix = suffixOf(p)
+        return when {
+            p.isEmpty() -> ""
+            p.all { it == '*' } -> "Trifft alle Dateien und Ordner."
+            suffix != null -> "Trifft alle Dateien und Ordner, deren Name auf „$suffix“ endet."
+            isGlob(p) -> "Trifft Dateien und Ordner, deren ganzer Name zu „$p“ passt."
+            p.startsWith(".") -> "Trifft Dateien und Ordner, deren Name auf „$p“ endet."
+            else -> "Trifft alle Dateien und Ordner mit „$p“ im Namen."
+        }
+    }
+
+    /** Eingabe als Webseite brauchbar? (nicht leer, kein Leerraum) */
+    fun isValidDomain(input: String): Boolean = normDomain(input).let { d -> d.isNotEmpty() && d.none { it.isWhitespace() } }
+
+    /** Ohne Punkt („de“) trifft die Regel jede Webseite mit dieser Endung. */
+    fun isBroadDomain(input: String): Boolean = isValidDomain(input) && '.' !in normDomain(input)
+
     fun matchesAnyName(name: String, patterns: List<String>): Boolean = patterns.any { matchesName(name, it) }
 
     /** Einzeldatei-Regel oder Namensmuster. Ordner-Regeln prüft [PrivateAreas]. */
@@ -321,4 +360,7 @@ object HideRules {
 
     /** Gibt es Domain-Regeln? (Browser holt dann ohne Limit und filtert danach.) */
     fun hasDomainRules(): Boolean = !PrivateMode.active && rules.domains.isNotEmpty()
+
+    /** Kann im Zwischenablageverlauf etwas ausgeblendet sein? (Dann ohne SQL-Limit holen und danach filtern.) */
+    fun hasClipRules(): Boolean = !PrivateMode.active && (!rules.isEmpty || PrivateAreas.all().isNotEmpty())
 }

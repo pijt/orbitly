@@ -15,6 +15,8 @@ import androidx.webkit.WebViewFeature
 object PrivateBrowser {
     const val PROFILE = "orbitly_private"
 
+    private var warned = false
+
     fun supportsProfiles(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
     /** Vor dem ersten Laden aufrufen. Ohne aktiven Privat-Modus passiert nichts. */
@@ -23,12 +25,12 @@ object PrivateBrowser {
         webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
         @Suppress("DEPRECATION")
         webView.settings.saveFormData = false
-        if (supportsProfiles()) {
-            runCatching { WebViewCompat.setProfile(webView, PROFILE) }
-        } else {
+        val separated = supportsProfiles() && runCatching { WebViewCompat.setProfile(webView, PROFILE) }.isSuccess
+        if (!separated && !warned) {
+            warned = true
             Toast.makeText(
                 context,
-                "Privater Browser: Diese WebView-Version trennt Cookies nicht. Verlauf bleibt getrennt, Cookies nicht.",
+                "Cookies lassen sich auf diesem Gerät nicht trennen: Anmeldungen auf Webseiten bleiben auch nach dem Privat-Modus bestehen. Der Verlauf ist getrennt.",
                 Toast.LENGTH_LONG,
             ).show()
         }

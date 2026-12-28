@@ -19,27 +19,35 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ScrollableTabRow
@@ -51,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +68,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -131,10 +144,11 @@ private fun playSaved(ctx: Context, l: SavedPlaylist, shuffle: Boolean) {
         Toast.makeText(ctx, "In „${l.name}“ gibt es keine abspielbaren Dateien mehr.", Toast.LENGTH_LONG).show()
         return
     }
-    if (r.missing > 0) Toast.makeText(ctx, "${r.missing} Dateien der Liste fehlen und werden übersprungen.", Toast.LENGTH_LONG).show()
+    if (r.missing > 0) Toast.makeText(ctx, MusicLogic.missingText(r.missing), Toast.LENGTH_LONG).show()
     VideoPlayerActivity.start(ctx, if (shuffle) uris.shuffled() else uris, 0)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MusicHomeScreen() {
     val ctx = LocalContext.current
@@ -143,7 +157,7 @@ fun MusicHomeScreen() {
     val usage = remember { UsageStore(ctx, "music") }
     var topUsed by remember { mutableStateOf(usage.top(8)) }
     var granted by remember { mutableStateOf(hasMusicPermission(ctx)) }
-    var denied by remember { mutableStateOf(false) }
+    var denied by rememberSaveable { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
@@ -183,7 +197,7 @@ fun MusicHomeScreen() {
     }
 
     LaunchedEffect(granted, reload) {
-        if (!granted) { tracks = emptyList(); loaded = true; return@LaunchedEffect }
+        if (!granted) { tracks = emptyList(); loaded = false; return@LaunchedEffect }
         tracks = withContext(Dispatchers.IO) { MusicQuery.query(ctx.contentResolver) }
         loaded = true
     }
@@ -201,6 +215,24 @@ fun MusicHomeScreen() {
     }
     val searching = MusicLogic.showsSearchResults(query)
     val openGroup = groups.firstOrNull { it.key == openKey }
+    // Album, Interpret oder Ordner gibt es nicht mehr: zurück zur Übersicht, sonst täte die Zurück-Taste scheinbar nichts.
+    LaunchedEffect(loaded, groups, openKey) {
+        if (loaded && openKey != null && groups.none { it.key == openKey }) openKey = null
+    }
+    // Scroll-Position der Übersicht bleibt erhalten, wenn man aus einem Album usw. zurückkommt.
+    val groupListState = rememberSaveable(view, saver = LazyListState.Saver) { LazyListState() }
+
+    var mini by remember { mutableStateOf<MiniState?>(null) }
+    val knownNow by rememberUpdatedState(known)
+    LaunchedEffect(Unit) {
+        while (true) { mini = readMini(ctx, knownNow); delay(500) }
+    }
+    // Nur Titel und Zustand, nicht die laufende Position: sonst würde die Liste zweimal je Sekunde neu gezeichnet.
+    val now by remember { derivedStateOf { mini?.let { m -> m.uri?.let { u -> NowPlaying(u, m.playing) } } } }
+
+    val imeInsets = WindowInsets.ime
+    val density = LocalDensity.current
+    val keyboardOpen by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
 
     BackHandler(enabled = openKey != null || searching || view != MusicView.RECENT) {
         when (AppNavLogic.backStep(selecting = false, searching = searching, inSublevel = openKey != null, onStartView = view == MusicView.RECENT)) {
@@ -217,11 +249,12 @@ fun MusicHomeScreen() {
         playTracks(ctx, list, i, shuffle)
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+        // Bricht um, wenn Titel und Knöpfe nicht nebeneinander passen (schmales Display, große Schrift).
+        FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp)) {
             Text(
                 "Musik", style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f).semantics { heading() }.privateEntry(androidx.compose.ui.platform.LocalContext.current),
+                modifier = Modifier.weight(1f).align(androidx.compose.ui.Alignment.CenterVertically).semantics { heading() }.privateEntry(androidx.compose.ui.platform.LocalContext.current),
             )
             AppNavMoreApps(current = AppTarget.MUSIC_PLAYER)
             TextButton(
@@ -230,19 +263,21 @@ fun MusicHomeScreen() {
             ) { Text("Optionen") }
         }
         if (granted) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it },
-                    label = { Text("Titel, Interpret oder Album suchen") },
-                    singleLine = true, modifier = Modifier.weight(1f).heightIn(min = 56.dp),
-                )
-                if (query.isNotEmpty()) {
-                    TextButton(
-                        onClick = { query = "" },
-                        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp),
-                    ) { Text("Löschen") }
-                }
-            }
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                label = { Text("Musik suchen") },
+                placeholder = { Text("Titel, Interpret, Album", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = if (query.isEmpty()) null else {
+                    {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Suche leeren" },
+                        ) { Text("✕") }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 56.dp),
+            )
             ScrollableTabRow(selectedTabIndex = view.ordinal, edgePadding = 8.dp) {
                 MusicView.entries.forEach { v ->
                     Tab(
@@ -259,8 +294,9 @@ fun MusicHomeScreen() {
         Column(
             Modifier.weight(1f).appNavSwipe(
                 enabled = granted && !searching && openKey == null,
-                onPrev = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, -1)?.let { viewName = swipeViews[it].name; query = "" } },
-                onNext = { AppNavLogic.neighbour(view.ordinal, swipeViews.size, 1)?.let { viewName = swipeViews[it].name; query = "" } },
+                // viewName statt view: die Wischgeste behält ihre erste Funktion und sähe sonst eine veraltete Ansicht.
+                onPrev = { AppNavLogic.neighbour(MusicView.valueOf(viewName).ordinal, swipeViews.size, -1)?.let { viewName = swipeViews[it].name; query = "" } },
+                onNext = { AppNavLogic.neighbour(MusicView.valueOf(viewName).ordinal, swipeViews.size, 1)?.let { viewName = swipeViews[it].name; query = "" } },
             )
         ) {
             when {
@@ -270,33 +306,44 @@ fun MusicHomeScreen() {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 })
+                searching && !loaded -> MusicLoading()
                 searching -> MusicTrackList(
                     header = if (hits.size == 1) "1 Treffer" else "${hits.size} Treffer",
-                    tracks = hits, sort = sort, onSort = setSort, onPlay = play, shuffle = shuffle,
-                    emptyText = "Keine Treffer für „${query.trim()}“.",
+                    tracks = hits, sort = sort, onSort = setSort, onPlay = play, shuffle = shuffle, now = now,
+                    emptyText = "Keine Treffer für „${query.trim()}“. Prüfe die Schreibweise oder suche nach einem kürzeren Wort.",
                 )
-                view == MusicView.RECENT -> {
+                view == MusicView.RECENT -> MusicRecentList(recents, known = known, now = now, onPlay = { i -> playRecents(ctx, recents, i) }) {
                     MediaRow(title = "Meistgenutzt", items = topUsed, key = { u -> "u:" + u.kind + u.key }) { u ->
                         UsageTile(
                             icon = when (u.kind) { "ALBUMS" -> "\uD83D\uDCBF"; "ARTISTS" -> "\uD83C\uDFA4"; "FOLDERS" -> "\uD83D\uDCC1"; "LIST" -> "\u2630"; else -> "\u266A" },
                             label = u.label,
                             count = u.count,
                             onClick = {
-                                when (u.kind) {
-                                    "TRACK" -> known[u.key]?.let { play(listOf(it), 0) }
-                                    "LIST" -> lists.firstOrNull { it.name == u.key }?.let { playSaved(ctx, it, shuffle) }
-                                    else -> { viewName = u.kind; openKey = u.key }
+                                val saved = if (u.kind == "LIST") lists.firstOrNull { it.name == u.key } else null
+                                val track = if (u.kind == "TRACK") known[u.key] else null
+                                val groupExists = when (u.kind) {
+                                    "ALBUMS" -> MusicLogic.albums(tracks).any { it.key == u.key }
+                                    "ARTISTS" -> MusicLogic.artists(tracks).any { it.key == u.key }
+                                    "FOLDERS" -> MusicLogic.folders(tracks).any { it.key == u.key }
+                                    else -> false
+                                }
+                                when {
+                                    saved != null -> playSaved(ctx, saved, shuffle)
+                                    track != null -> play(listOf(track), 0)
+                                    groupExists -> { viewName = u.kind; openKey = u.key }
+                                    u.kind != "LIST" && !loaded ->
+                                        Toast.makeText(ctx, "Die Musik wird noch gelesen. Bitte gleich noch einmal antippen.", Toast.LENGTH_SHORT).show()
+                                    else -> Toast.makeText(ctx, "„${u.label}“ gibt es auf diesem Gerät nicht mehr.", Toast.LENGTH_LONG).show()
                                 }
                             },
                         )
                     }
-                    Box(Modifier.weight(1f)) { MusicRecentList(recents, onPlay = { i -> playRecents(ctx, recents, i) }) }
                 }
                 view == MusicView.TRACKS -> {
-                    if (!loaded) Text("Bibliothek wird gelesen …", Modifier.padding(16.dp))
+                    if (!loaded) MusicLoading()
                     else MusicTrackList(
                         header = MusicLogic.countLine(sortedAll), tracks = sortedAll, sort = sort, onSort = setSort,
-                        onPlay = play, shuffle = shuffle, emptyText = "Keine Musik gefunden.",
+                        onPlay = play, shuffle = shuffle, now = now, emptyText = MUSIC_EMPTY,
                     )
                 }
                 view == MusicView.LISTS -> MusicSavedLists(lists, onPlay = { usage.hit(it.name, it.name, "LIST"); playSaved(ctx, it, shuffle) })
@@ -307,24 +354,24 @@ fun MusicHomeScreen() {
                     ) { Text("‹ Zurück zu ${view.label}") }
                     MusicTrackList(
                         header = "${openGroup.title} · ${MusicLogic.countLine(openGroup.tracks)}",
-                        tracks = openGroup.tracks, sort = null, onSort = {}, onPlay = play, shuffle = shuffle,
+                        tracks = openGroup.tracks, sort = null, onSort = {}, onPlay = play, shuffle = shuffle, now = now,
                         emptyText = "Keine Titel.",
                     )
                 }
                 else -> {
-                    if (!loaded) Text("Bibliothek wird gelesen …", Modifier.padding(16.dp))
-                    else if (groups.isEmpty()) Text("Keine Musik gefunden.", Modifier.padding(16.dp))
-                    else LazyColumn(Modifier.fillMaxSize()) {
+                    if (!loaded) MusicLoading()
+                    else if (groups.isEmpty()) Text(MUSIC_EMPTY, Modifier.padding(16.dp))
+                    else LazyColumn(Modifier.fillMaxSize(), state = groupListState) {
                         items(groups, key = { it.key }) { g ->
                             Column(
                                 Modifier.fillMaxWidth()
                                     .clickable(onClickLabel = "${g.title} öffnen") { usage.hit(g.key, g.title, view.name); openKey = g.key }
                                     .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp)
                             ) {
-                                Text(g.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                Text(g.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                                 Text(
                                     g.subtitle + " · " + MusicLogic.countLine(g.tracks),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                             HorizontalDivider()
@@ -334,7 +381,8 @@ fun MusicHomeScreen() {
             }
         }
 
-        MusicMiniPlayer(known = known)
+        // Beim Tippen der Suche braucht die Trefferliste den Platz über der Tastatur.
+        if (!keyboardOpen) MusicMiniPlayer(state = { mini })
     }
 
     if (showOptions) {
@@ -348,12 +396,20 @@ fun MusicHomeScreen() {
     }
 }
 
+private const val MUSIC_EMPTY =
+    "Auf diesem Gerät wurde keine Musik gefunden. Kopiere Musikdateien auf das Gerät, zum Beispiel in den Ordner „Music“, und öffne die Musik-App dann erneut."
+
+@Composable
+private fun MusicLoading() {
+    Text("Musik wird gelesen …", Modifier.padding(16.dp))
+}
+
 @Composable
 private fun MusicPermissionHint(denied: Boolean, onAllow: () -> Unit, onSettings: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Für die Musikbibliothek braucht die App Zugriff auf deine Audiodateien.", style = MaterialTheme.typography.bodyLarge)
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Um deine Musik anzuzeigen, braucht die App Zugriff auf die Audiodateien auf diesem Gerät.", style = MaterialTheme.typography.bodyLarge)
         if (denied) {
-            Text("Der Zugriff wurde abgelehnt. Du kannst ihn in den App-Einstellungen erlauben.")
+            Text("Der Zugriff ist zurzeit nicht erlaubt. Öffne die App-Einstellungen, tippe auf „Berechtigungen“ und erlaube den Zugriff auf Musik und Audio.")
             Button(onClick = onSettings, modifier = Modifier.heightIn(min = 48.dp)) { Text("App-Einstellungen öffnen") }
         } else {
             Button(onClick = onAllow, modifier = Modifier.heightIn(min = 48.dp)) { Text("Zugriff erlauben") }
@@ -370,81 +426,113 @@ private fun MusicTrackList(
     onSort: (MusicSort) -> Unit,
     onPlay: (List<MusicTrack>, Int) -> Unit,
     shuffle: Boolean,
+    now: NowPlaying?,
     emptyText: String,
 ) {
     if (tracks.isEmpty()) { Text(emptyText, Modifier.padding(16.dp)); return }
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(header, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            if (sort != null) {
-                TextButton(onClick = { menu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Sortierung: ${sort.key.label} ${if (sort.ascending) "aufsteigend" else "absteigend"}")
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    MusicSortKey.entries.forEach { k ->
-                        DropdownMenuItem(
-                            text = { Text(k.label + if (k == sort.key) " ✓" else "") },
-                            onClick = { menu = false; onSort(sort.copy(key = k)) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        )
+    LazyColumn(Modifier.fillMaxSize()) {
+        // Kopf scrollt mit, damit auf niedrigen Displays Platz für die Titel bleibt.
+        item(key = "head") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(header, Modifier.padding(vertical = 4.dp).semantics { heading() }, style = MaterialTheme.typography.bodyMedium)
+                if (sort != null) {
+                    Box {
+                        TextButton(onClick = { menu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Sortierung: ${sort.key.label} ${if (sort.ascending) "aufsteigend" else "absteigend"}")
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            MusicSortKey.entries.forEach { k ->
+                                DropdownMenuItem(
+                                    text = { Text(k.label + if (k == sort.key) " ✓" else "") },
+                                    onClick = { menu = false; onSort(sort.copy(key = k)) },
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics { selected = k == sort.key },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(if (sort.ascending) "Absteigend sortieren" else "Aufsteigend sortieren") },
+                                onClick = { menu = false; onSort(sort.copy(ascending = !sort.ascending)) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
                     }
-                    DropdownMenuItem(
-                        text = { Text(if (sort.ascending) "Absteigend sortieren" else "Aufsteigend sortieren") },
-                        onClick = { menu = false; onSort(sort.copy(ascending = !sort.ascending)) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
                 }
+                Button(
+                    onClick = { onPlay(tracks, 0) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).heightIn(min = 48.dp),
+                ) { Text(if (shuffle) "Alle zufällig abspielen" else "Alle abspielen") }
             }
         }
-        Button(
-            onClick = { onPlay(tracks, 0) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp),
-        ) { Text(if (shuffle) "Alle zufällig abspielen" else "Alle abspielen") }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(tracks.size, key = { tracks[it].uri }) { i ->
-                val t = tracks[i]
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable(onClickLabel = "Abspielen") { onPlay(tracks, i) }
-                        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                        Text(MusicLogic.trackSubtitle(t), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (t.durationMs > 0) Text(MediaLibrary.formatDuration(t.durationMs), style = MaterialTheme.typography.bodySmall)
+        items(tracks.size, key = { tracks[it].uri }) { i ->
+            val t = tracks[i]
+            val state = now?.takeIf { it.uri == t.uri }?.playing
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable(onClickLabel = "Abspielen") { onPlay(tracks, i) }
+                    .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    MusicRowTitle(t.title, current = state != null)
+                    Text(
+                        MusicLogic.withState(MusicLogic.trackSubtitle(t), state),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                HorizontalDivider()
+                if (t.durationMs > 0) Text(MediaLibrary.formatDuration(t.durationMs), style = MaterialTheme.typography.bodySmall)
             }
+            HorizontalDivider()
         }
     }
 }
 
+/** Titel einer Listenzeile; der aktuelle Titel ist fett (den Zustand nennt die zweite Zeile). */
 @Composable
-private fun MusicRecentList(recents: List<RecentItem>, onPlay: (Int) -> Unit) {
-    if (recents.isEmpty()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(PlayerHomeLogic.RECENT_EMPTY, style = MaterialTheme.typography.bodyLarge)
-            Text("Spiele einen Titel aus „Titel“, „Alben“, „Interpreten“ oder „Ordner“ ab. Er erscheint dann hier.", style = MaterialTheme.typography.bodySmall)
-        }
-        return
-    }
-    Column(Modifier.fillMaxSize()) {
-        Button(
-            onClick = { onPlay(0) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-        ) { Text("Weiter: ${recents[0].title}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        LazyColumn(Modifier.fillMaxSize()) {
+private fun MusicRowTitle(title: String, current: Boolean) {
+    Text(
+        title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        fontWeight = if (current) FontWeight.Bold else null, style = MaterialTheme.typography.bodyLarge,
+    )
+}
+
+/** „Zuletzt“: [top] (Meistgenutzt) steht über der Liste und scrollt mit. */
+@Composable
+private fun MusicRecentList(
+    recents: List<RecentItem>,
+    known: Map<String, MusicTrack>,
+    now: NowPlaying?,
+    onPlay: (Int) -> Unit,
+    top: @Composable () -> Unit,
+) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        item(key = "top") { top() }
+        if (recents.isEmpty()) {
+            item(key = "empty") {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(PlayerHomeLogic.RECENT_EMPTY, style = MaterialTheme.typography.bodyLarge)
+                    Text("Spiele einen Titel aus „Titel“, „Alben“, „Interpreten“ oder „Ordner“ ab. Er erscheint dann hier.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else {
+            item(key = "resume") {
+                Button(
+                    onClick = { onPlay(0) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                ) { Text("Weiter: ${known[recents[0].uri]?.title ?: recents[0].title}", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
             items(recents.size, key = { recents[it].uri }) { i ->
+                val r = recents[i]
+                val state = now?.takeIf { it.uri == r.uri }?.playing
+                val line = MusicLogic.withState(known[r.uri]?.artist, state)
                 Column(
                     Modifier.fillMaxWidth()
                         .clickable(onClickLabel = "Abspielen") { onPlay(i) }
-                        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp)
+                        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(recents[i].title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    MusicRowTitle(known[r.uri]?.title ?: r.title, current = state != null)
+                    if (line.isNotEmpty()) Text(line, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider()
             }
@@ -468,7 +556,7 @@ private fun MusicSavedLists(lists: List<SavedPlaylist>, onPlay: (SavedPlaylist) 
                     .clickable(onClickLabel = "${l.name} abspielen") { onPlay(l) }
                     .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Text(l.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Text(l.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 Text(if (l.paths.size == 1) "1 Datei" else "${l.paths.size} Dateien", style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
@@ -476,29 +564,50 @@ private fun MusicSavedLists(lists: List<SavedPlaylist>, onPlay: (SavedPlaylist) 
     }
 }
 
-private data class MiniState(val title: String, val artist: String?, val playing: Boolean, val posMs: Long, val durMs: Long)
+private data class MiniState(
+    val uri: String?,
+    val title: String,
+    val artist: String?,
+    val playing: Boolean,
+    val posMs: Long,
+    val durMs: Long,
+    val hasPrevious: Boolean,
+    val hasNext: Boolean,
+)
 
-private fun readMini(known: Map<String, MusicTrack>): MiniState? = runCatching {
+/** Aktueller Titel für die Markierung in den Listen. */
+private data class NowPlaying(val uri: String, val playing: Boolean)
+
+private fun readMini(ctx: Context, known: Map<String, MusicTrack>): MiniState? = runCatching {
     val p = VideoPlayerActivity.current?.player ?: return null
     val item = p.currentMediaItem ?: return null
     val uri = item.localConfiguration?.uri?.toString()
-    val title = MusicLogic.miniTitle(item.mediaMetadata.title?.toString(), uri, known)
-    MiniState(title, uri?.let { known[it]?.artist }, p.isPlaying, p.currentPosition, p.duration.takeIf { it > 0 } ?: 0L)
+    val track = uri?.let { known[it] }
+    MiniState(
+        uri = uri,
+        title = MusicLogic.miniTitle(if (track != null) null else PlaybackTitles.of(ctx, p, outsideApp = false), uri, known),
+        artist = track?.artist,
+        playing = PlaybackLogic.showsPause(p),
+        posMs = p.currentPosition,
+        durMs = p.duration.takeIf { it > 0 } ?: 0L,
+        hasPrevious = p.hasPreviousMediaItem(),
+        hasNext = p.hasNextMediaItem(),
+    )
 }.getOrNull()
 
-/** Leiste unten: Titel, Fortschritt, Zurück / Wiedergabe-Pause / Vor. Nur sichtbar, solange der Player eine Wiedergabe hält. */
+/** Leiste unten: Titel, Fortschritt, Vorheriger / Wiedergabe-Pause / Nächster. Nur sichtbar, solange der Player eine Wiedergabe hält.
+ * [state] wird erst hier gelesen, damit die laufende Position nur diese Leiste neu zeichnet. */
 @Composable
-private fun MusicMiniPlayer(known: Map<String, MusicTrack>) {
+private fun MusicMiniPlayer(state: () -> MiniState?) {
+    val st = state() ?: return
     val ctx = LocalContext.current
-    val knownNow by rememberUpdatedState(known)
-    var s by remember { mutableStateOf<MiniState?>(null) }
-    LaunchedEffect(Unit) {
-        while (true) { s = readMini(knownNow); delay(500) }
-    }
-    val st = s ?: return
-    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
         Column {
-            LinearProgressIndicator(progress = { MusicLogic.progress(st.posMs, st.durMs) }, modifier = Modifier.fillMaxWidth())
+            // Zierde für TalkBack: die Position steht schon im Sprechtext der Zeile darunter.
+            LinearProgressIndicator(
+                progress = { MusicLogic.progress(st.posMs, st.durMs) },
+                modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
+            )
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
                 Column(
                     Modifier.weight(1f)
@@ -515,24 +624,26 @@ private fun MusicMiniPlayer(known: Map<String, MusicTrack>) {
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(st.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                    Text(st.artist ?: if (st.playing) "Spielt" else "Pausiert", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Text(st.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(MusicLogic.withState(st.artist, st.playing), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
-                MiniButton("⏮", "Zurück") { VideoPlayerActivity.current?.player?.seekToPreviousMediaItem() }
+                MiniButton("⏮", "Vorheriger Titel", enabled = st.hasPrevious) { VideoPlayerActivity.current?.player?.seekToPreviousMediaItem() }
                 MiniButton(if (st.playing) "⏸" else "▶", MusicLogic.playLabel(st.playing)) {
-                    VideoPlayerActivity.current?.player?.let { if (it.isPlaying) it.pause() else it.play() }
+                    VideoPlayerActivity.current?.player?.let { PlaybackLogic.toggle(it) }
                 }
-                MiniButton("⏭", "Vor") { VideoPlayerActivity.current?.player?.seekToNextMediaItem() }
+                MiniButton("⏭", "Nächster Titel", enabled = st.hasNext) { VideoPlayerActivity.current?.player?.seekToNextMediaItem() }
             }
         }
     }
 }
 
 @Composable
-private fun MiniButton(glyph: String, description: String, onClick: () -> Unit) {
+private fun MiniButton(glyph: String, description: String, enabled: Boolean = true, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
-        modifier = Modifier.size(48.dp).semantics { contentDescription = description },
+        enabled = enabled,
+        // Mindestgröße statt fester Größe, damit das Symbol bei großer Schrift nicht abgeschnitten wird.
+        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).semantics { contentDescription = description },
         contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
     ) { Text(glyph, style = MaterialTheme.typography.titleLarge) }
 }

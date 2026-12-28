@@ -30,6 +30,31 @@ class PlaybackServiceTest {
         assertEquals("Wiedergabe", PlaybackLogic.title("  "))
     }
 
+    @Test fun titelDesEintragsOhneNummern() {
+        val uri = "content://media/external/audio/media/1234"
+        assertEquals("Lied", PlaybackLogic.itemTitle(" Lied ", "lied.mp3", uri))
+        assertEquals("lied.mp3", PlaybackLogic.itemTitle(null, "lied.mp3", uri))
+        assertEquals("Wiedergabe", PlaybackLogic.itemTitle(null, null, uri))
+        assertEquals("lied.mp3", PlaybackLogic.itemTitle("", " ", "file:///m/lied.mp3"))
+    }
+
+    @Test fun pauseKnopfAuchBeimNachladen() {
+        assertTrue(PlaybackLogic.showsPause(true, Player.STATE_READY, true))
+        assertTrue(PlaybackLogic.showsPause(false, Player.STATE_BUFFERING, true))
+        assertFalse(PlaybackLogic.showsPause(false, Player.STATE_BUFFERING, false))
+        assertFalse(PlaybackLogic.showsPause(false, Player.STATE_ENDED, true))
+        assertFalse(PlaybackLogic.showsPause(false, Player.STATE_IDLE, true))
+    }
+
+    @Test fun sitzungBietetNurVorhandeneTitelAn() {
+        val none = PlaybackLogic.sessionActions(hasPrevious = false, hasNext = false)
+        assertEquals(0L, none and (PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS))
+        assertTrue(none and PlaybackState.ACTION_PLAY_PAUSE != 0L)
+        val both = PlaybackLogic.sessionActions(hasPrevious = true, hasNext = true)
+        assertTrue(both and PlaybackState.ACTION_SKIP_TO_NEXT != 0L)
+        assertTrue(both and PlaybackState.ACTION_SKIP_TO_PREVIOUS != 0L)
+    }
+
     @Test fun neueEinstellungenStandardUndRoundtrip() {
         assertEquals(EndBehavior.NEXT, PlayerSettings.endBehavior(c))
         assertEquals(DecoderMode.HW, PlayerSettings.decoderMode(c))

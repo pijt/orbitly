@@ -4,12 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
-import android.provider.Settings
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -21,6 +19,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
@@ -144,6 +145,19 @@ internal object FileManagerStateLogic {
         return list.toMutableList().also { val t = it[i]; it[i] = it[j]; it[j] = t }
     }
 
+    /** Hat [path] ein Lesezeichen? */
+    fun isBookmarked(list: List<StorageRoot>, path: String): Boolean {
+        val p = StorageLogic.normalize(path)
+        return list.any { it.path == p }
+    }
+
+    /** Setzt ein Lesezeichen auf [path] oder entfernt das vorhandene. */
+    fun toggleBookmark(list: List<StorageRoot>, path: String): List<StorageRoot> =
+        if (isBookmarked(list, path)) StorageLogic.removeBookmark(list, path) else StorageLogic.addBookmark(list, path)
+
+    /** Text der Kontextmenüzeile eines Ordners. */
+    fun bookmarkLabel(marked: Boolean): String = if (marked) "Lesezeichen entfernen" else "Als Lesezeichen speichern"
+
     /** Index des Reiters nach dem Schließen von [closed]. */
     fun currentAfterClose(current: Int, closed: Int, sizeBefore: Int): Int {
         val n = if (closed < current) current - 1 else minOf(current, sizeBefore - 2)
@@ -215,7 +229,7 @@ private class ConflictRequest(
     val answer: CompletableDeferred<Pair<ConflictChoice, Boolean>?>,
 )
 
-private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
 private fun openFile(context: Context, path: String) {
     FmRecents.record(context, path)
@@ -229,7 +243,7 @@ private fun openVia(context: Context, path: String, chooser: Boolean) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         OpenWith.open(context, uri, mimeOf(file), chooser)
     } catch (e: Exception) {
-        toast(context, "Öffnen nicht möglich: ${e.message}")
+        toast(context, "Die Datei lässt sich nicht öffnen. Vielleicht wurde sie verschoben oder gelöscht.")
     }
 }
 
@@ -245,7 +259,7 @@ private fun mediaOf(items: List<FileItem>): List<FileItem> =
 /** Teilen: nur Dateien (keine Ordner) über FileProvider. */
 private fun shareFiles(context: Context, items: List<FileItem>) {
     val files = items.filter { !it.isDir }.map { File(it.path) }
-    if (files.isEmpty()) { toast(context, "Nur Dateien können geteilt werden"); return }
+    if (files.isEmpty()) { toast(context, "Ordner lassen sich nicht teilen. Bitte Dateien auswählen."); return }
     try {
         val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
         val mimes = files.map { mimeOf(it) }.distinct()
@@ -257,7 +271,7 @@ private fun shareFiles(context: Context, items: List<FileItem>) {
         send.setType(if (mimes.size == 1) mimes[0] else "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(send, null))
     } catch (e: Exception) {
-        toast(context, "Teilen nicht möglich: ${e.message}")
+        toast(context, "Teilen hat nicht geklappt. Vielleicht wurde eine Datei verschoben oder gelöscht.")
     }
 }
 
@@ -279,10 +293,11 @@ private fun openEditor(context: Context, path: String) {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
         )
     } catch (e: Exception) {
-        toast(context, "Öffnen nicht möglich: ${e.message}")
+        toast(context, "Die Datei lässt sich nicht öffnen. Vielleicht wurde sie verschoben oder gelöscht.")
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FileManagerScreen(onClose: () -> Unit) {
     val context = LocalContext.current
@@ -323,6 +338,8 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     var rawItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    // Zuletzt fertig gelesener Reiter: erst dann ist „leer“ wirklich leer und nicht noch „lädt“
+    var loadedTab by remember { mutableStateOf<FmTab?>(null) }
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var selected by rememberSaveable(stateSaver = SetSaver) { mutableStateOf<Set<String>>(emptySet()) }
     var sort by rememberSaveable(stateSaver = SortSaver) { mutableStateOf(FmPrefs.loadLastSort(context)) }
@@ -386,6 +403,12 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         shizukuMode -> ShizukuFiles
         else -> LocalFiles
     }
+
+    val volumes by produceState<List<StorageRoot>>(emptyList(), reload) {
+        value = withContext(Dispatchers.IO) { StorageRoots.volumes(context) }
+    }
+    // Wurzel für Pfadleiste und „eine Ebene höher“: der Datenträger des Pfads (auch SD-Karte/USB), nicht immer der interne
+    val navRoot = if (local) (StorageLogic.volumeFor(path, volumes.map { it.path }) ?: source.root) else source.root
 
     fun navigate(target: String) {
         // Android/data und Android/obb sind nur über Shizuku lesbar (wenn verfügbar)
@@ -451,15 +474,15 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         reload++
         FileSettings.notifyChanged()
     }
-    FilePrivateWatch(onChanged = { syncPrivate() })
-
     val allowed = when {
         netMode -> true
         shizukuMode -> ShizukuBridge.hasPermission()
-        else -> Environment.isExternalStorageManager()
+        else -> FileSettings.allFilesAccess()
     }
+    // Auch bei der Rückkehr aus den Systemeinstellungen: fehlte der Zugriff, gleich neu prüfen
+    FilePrivateWatch(onChanged = { syncPrivate(); if (!allowed) reload++ })
 
-    LaunchedEffect(tab, reload) {
+    LaunchedEffect(tab, reload, allowed) {
         if (!allowed) {
             rawItems = emptyList()
             error = null
@@ -469,12 +492,17 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         if (lost != null) {
             rawItems = emptyList()
             error = lost
+            loadedTab = tab
             return@LaunchedEffect
         }
         loading = true
         val result = withContext(Dispatchers.IO) { source.list(path) }
         rawItems = result.getOrDefault(emptyList())
-        error = result.exceptionOrNull()?.message
+        error = result.exceptionOrNull()?.let {
+            if (netMode) JobErrorText.network(it)
+            else "Vielleicht wurde er verschoben oder gelöscht, oder das System sperrt ihn. Über „▲“ oder „Springen“ kommst du in einen anderen Ordner."
+        }
+        loadedTab = tab
         loading = false
     }
     LaunchedEffect(placesMenu) {
@@ -594,14 +622,14 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         val recompute = s.key != sort.key || s.ascending == sort.ascending
         when {
             s.key == FmSortKey.SIMILARITY && recompute -> {
-                if (!local) { note("Nur für lokale Dateien"); return }
+                if (!local) { note("Das geht nur mit Dateien auf diesem Gerät"); return }
                 val ref = FmSortExt.referenceOf(selected, rawItems)
                 if (ref == null) { note(FmSortExt.NEED_ONE_FILE); return }
                 applySort(s)
                 startSimilarity(ref)
             }
             s.key == FmSortKey.CHECKSUM && recompute -> {
-                if (!local) { note("Nur für lokale Dateien"); return }
+                if (!local) { note("Das geht nur mit Dateien auf diesem Gerät"); return }
                 confirmChecksum = s
             }
             else -> applySort(s)
@@ -612,9 +640,9 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             initial = chain,
             onApply = { new ->
                 if (new.any { it.key == FmSortKey.SIMILARITY } && FmSortChain.isActive(new) && (!local || FmSortExt.referenceOf(selected, rawItems) == null)) {
-                    note(if (!local) "Nur für lokale Dateien" else FmSortExt.NEED_ONE_FILE)
+                    note(if (!local) "Das geht nur mit Dateien auf diesem Gerät" else FmSortExt.NEED_ONE_FILE)
                 } else if (new.any { it.key == FmSortKey.CHECKSUM } && FmSortChain.isActive(new) && !local) {
-                    note("Nur für lokale Dateien")
+                    note("Das geht nur mit Dateien auf diesem Gerät")
                 } else {
                     chainDialog = false
                     applyChain(new)
@@ -690,7 +718,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             }
             note(
                 if (r.errors.isEmpty()) "Rückgängig gemacht: ${r.done}"
-                else "Rückgängig: ${r.done}. Fehler: ${r.errors.first()}",
+                else "Rückgängig: ${r.done}. ${JobErrorText.summary(r.errors)}",
             )
             reload++
         }
@@ -700,7 +728,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         val text = buildString {
             append("$verb: ${r.done}")
             if (r.skipped > 0) append(", übersprungen ${r.skipped}")
-            if (r.errors.isNotEmpty()) append(". Fehler: ${r.errors.first()}")
+            if (r.errors.isNotEmpty()) append(". ${JobErrorText.summary(r.errors)}")
         }
         if (r.undo.isNotEmpty()) note(text, "Rückgängig") { doUndo() } else note(text)
     }
@@ -792,7 +820,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         )
         if (!started) {
             opTitle = null
-            note("Es läuft schon eine Operation")
+            note("Es läuft noch eine andere Aufgabe. Bitte warte, bis sie fertig ist.")
         }
     }
 
@@ -880,7 +908,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 val failure = result.exceptionOrNull()
                 if (failure is NetFileSources.CancelledException) throw CancellationException("Abgebrochen")
                 if (failure != null) {
-                    errors.add("$name: ${failure.message}")
+                    errors.add("$name: ${JobErrorText.network(failure)}")
                 } else {
                     done++
                     if (move) {
@@ -889,11 +917,12 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                     }
                 }
             }
+            // Ausgeschnittenes erst nach fehlerfreier Übertragung vergessen, sonst wäre ein neuer Versuch nicht möglich
+            if (move && errors.isEmpty()) {
+                netClip = null
+                FileClipboard.clear()
+            }
             OpResult(done, skipped, errors, emptyList())
-        }
-        if (move) {
-            netClip = null
-            FileClipboard.clear()
         }
     }
 
@@ -993,7 +1022,12 @@ private fun FileManagerScreen(onClose: () -> Unit) {
 
     val actions = FmItemActions(
         onOpen = { item ->
-            if (item.isDir) navigate(item.path) else if (local) openFile(context, item.path)
+            when {
+                item.isDir -> navigate(item.path)
+                local -> openFile(context, item.path)
+                shizukuMode -> note("Zum Öffnen die Datei zuerst über „⋮“ nach Download/Orbitly kopieren.")
+                else -> note("Zum Öffnen die Datei zuerst kopieren und unter „Lokal“ einfügen.")
+            }
         },
         onCopy = { list ->
             if (netMode) {
@@ -1030,6 +1064,22 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         onExtract = if (local) ({ item -> dialog = FileDialog.Extract(item) }) else null,
         onOpenWith = if (local) ({ item -> openVia(context, item.path, chooser = true) }) else null,
         onShare = if (local) ({ list -> shareFiles(context, list) }) else null,
+        canEdit = { !it.isDir && isMedia(it.name) },
+        isBookmarked = { FileManagerStateLogic.isBookmarked(StorageRoots.bookmarks(context), it.path) },
+        onBookmark = if (!netMode) ({ item ->
+            val before = StorageRoots.bookmarks(context)
+            val mode = PrivateMode.active
+            val removed = FileManagerStateLogic.isBookmarked(before, item.path)
+            StorageRoots.saveBookmarks(context, FileManagerStateLogic.toggleBookmark(before, item.path))
+            if (removed) {
+                note("Lesezeichen entfernt: ${item.name}", "Rückgängig") {
+                    // Nur im selben Modus: die Speicher für Normal- und Privat-Modus sind getrennt
+                    if (PrivateMode.active == mode) StorageRoots.saveBookmarks(context, before)
+                }
+            } else {
+                note("Lesezeichen gespeichert: ${item.name}. Du findest es unter „Orte“.")
+            }
+        }) else null,
         onTogglePrivate = if (local && privateOn) ({ item ->
             if (FilePrivateLogic.isMarked(item.path, PrivateAreas.all())) PrivateAreas.remove(context, item.path)
             else PrivateAreas.add(context, item.path)
@@ -1038,7 +1088,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     )
 
     BackHandler {
-        val up = FileManagerStateLogic.parent(source.root, path)
+        val up = FileManagerStateLogic.parent(navRoot, path)
         when {
             homeOpen && local -> if (homeIsStart) onClose() else closeHome()
             selected.isNotEmpty() -> selected = emptySet()
@@ -1063,18 +1113,39 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (privateOn) {
-            FilePrivateBar(onLeave = { PrivateMode.leave(); syncPrivate() })
+            FilePrivateBar(onLeave = { PrivateMode.leaveAndClean(context); syncPrivate() })
         }
+        // Freier Speicher des Datenträgers des aktuellen Reiters (im Hintergrund gemessen)
+        val usage by produceState<String?>(null, path, local, reload) {
+            value = if (!local) null else withContext(Dispatchers.IO) {
+                runCatching {
+                    val roots = StorageRoots.volumes(context).map { it.path }
+                    val st = StatFs(StorageLogic.volumeFor(path, roots) ?: Environment.getExternalStorageDirectory().path)
+                    FileHomeLogic.freeText(
+                        Formatter.formatFileSize(context, st.availableBlocksLong * st.blockSizeLong),
+                        Formatter.formatFileSize(context, st.blockCountLong * st.blockSizeLong),
+                    )
+                }.getOrNull()
+            }
+        }
+        val newTab: () -> Unit = {
+            tabs = tabs + tab
+            current = tabs.size - 1
+            selected = emptySet()
+        }
+        // Bei nur einem Reiter entfällt die Reiterleiste (der Ordner steht in der Pfadleiste), „+“ rückt nach oben.
+        // Auf der Startseite bleibt sie: Antippen führt zurück zum Ordner.
+        val showTabs = tabs.size > 1 || (homeOpen && local)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Dateien",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
+            Column(Modifier.weight(1f)) {
+                Text("Dateien", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                usage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            if (!showTabs) FmNewTabButton(newTab)
             TextButton(onClick = onClose) { Text("Schließen") }
         }
 
-        FmTabBar(
+        if (showTabs) FmTabBar(
             tabs = tabs,
             current = current,
             onSelect = { current = it; selected = emptySet(); closeHome() },
@@ -1085,38 +1156,9 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 current = newCurrent
                 selected = emptySet()
             },
-            onNew = {
-                tabs = tabs + tab
-                current = tabs.size - 1
-                selected = emptySet()
-            },
+            onNew = newTab,
+            volumes = volumes,
         )
-
-        // Speicherbelegung des Datenträgers des aktuellen Tabs (im Hintergrund gemessen)
-        val statPath = path
-        val usage by produceState<Triple<Long, Long, Long>?>(null, statPath, local, reload) {
-            value = if (!local) null else withContext(Dispatchers.IO) {
-                runCatching {
-                    val roots = StorageRoots.volumes(context).map { it.path }
-                    val vol = StorageLogic.volumeFor(statPath, roots) ?: Environment.getExternalStorageDirectory().path
-                    val st = StatFs(vol)
-                    val total = st.blockCountLong * st.blockSizeLong
-                    val free = st.availableBlocksLong * st.blockSizeLong
-                    Triple(total, free, total - free)
-                }.getOrNull()
-            }
-        }
-        usage?.let { (total, free, used) ->
-            Text(
-                "Belegt ${Formatter.formatFileSize(context, used)} von ${Formatter.formatFileSize(context, total)}, " +
-                    "frei ${Formatter.formatFileSize(context, free)}",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            LinearProgressIndicator(
-                progress = { if (total > 0) used.toFloat() / total else 0f },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Speicherbelegung des Datenträgers" },
-            )
-        }
 
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -1220,51 +1262,58 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         }
 
         if (shizukuMode) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { navigate(ShizukuFiles.root) }) { Text("Speicher") }
                 OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/data") }) { Text("Android/data") }
                 OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/obb") }) { Text("Android/obb") }
             }
-            Text(
+            // Nur an der Wurzel: in Unterordnern zählt der Platz für die Liste
+            if (path == ShizukuFiles.root) Text(
                 "Interne App-Daten (/data/data) kann Shizuku nicht öffnen, dafür wäre Root nötig.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
 
         if (!allowed) {
-            Text(
-                if (shizukuMode) {
-                    ShizukuGuide.message(ShizukuGuide.state(ShizukuBridge.isAvailable(), ShizukuBridge.hasPermission()))
-                } else {
-                    "Für den Dateimanager braucht die App den Zugriff auf alle Dateien."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val shState = ShizukuGuide.state(ShizukuBridge.isAvailable(), ShizukuBridge.hasPermission())
-                OutlinedButton(onClick = {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (shizukuMode) "Shizuku ist noch nicht bereit" else "Zugriff auf Dateien fehlt",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
                     if (shizukuMode) {
-                        if (shState == ShizukuState.BERECHTIGUNG_FEHLT) {
-                            ShizukuBridge.requestPermission()
-                        } else {
-                            val launch = context.packageManager.getLaunchIntentForPackage(ShizukuGuide.PACKAGE)
-                            if (launch != null) {
-                                context.startActivity(launch)
-                            } else {
-                                note("Shizuku ist nicht installiert. Bitte die Shizuku-App installieren.")
-                            }
-                        }
+                        ShizukuGuide.message(ShizukuGuide.state(ShizukuBridge.isAvailable(), ShizukuBridge.hasPermission()))
                     } else {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:${context.packageName}"),
-                            ),
-                        )
-                    }
-                }) { Text(if (shizukuMode) ShizukuGuide.actionLabel(shState) else "Erlauben") }
-                OutlinedButton(onClick = { reload++ }) { Text("Neu prüfen") }
+                        "Damit du hier deine Ordner siehst, braucht Orbitly den „Zugriff auf alle Dateien“. Tippe auf „Erlauben“, schalte den Zugriff ein und komm dann zurück."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val shState = ShizukuGuide.state(ShizukuBridge.isAvailable(), ShizukuBridge.hasPermission())
+                    OutlinedButton(onClick = {
+                        if (shizukuMode) {
+                            if (shState == ShizukuState.BERECHTIGUNG_FEHLT) {
+                                ShizukuBridge.requestPermission()
+                            } else {
+                                val launch = context.packageManager.getLaunchIntentForPackage(ShizukuGuide.PACKAGE)
+                                if (launch != null) {
+                                    context.startActivity(launch)
+                                } else {
+                                    note("Shizuku ist nicht installiert. Bitte die Shizuku-App installieren.")
+                                }
+                            }
+                        } else {
+                            FileSettings.openAllFilesAccess(context)
+                        }
+                    }) { Text(if (shizukuMode) ShizukuGuide.actionLabel(shState) else "Erlauben") }
+                    OutlinedButton(onClick = { reload++ }) { Text("Neu prüfen") }
+                }
             }
+            SnackbarHost(snack)
             return@Column
         }
 
@@ -1281,44 +1330,34 @@ private fun FileManagerScreen(onClose: () -> Unit) {
 
         val navH = navHist[current]
         FileNavBar(
-            crumbs = FileNavLogic.crumbs(source.root, path, if (local) StorageRoots.label(source.root) else "Speicher"),
+            crumbs = FileNavLogic.crumbs(navRoot, path, if (local) StorageLogic.labelFor(navRoot, volumes) else "Speicher"),
             currentPath = path,
             onNavigate = { target -> target?.let { navigate(it) } },
             canBack = local && navH?.canBack == true,
             canForward = local && navH?.canForward == true,
             onBack = { navStep(forward = false) },
             onForward = { navStep(forward = true) },
-            onUp = FileManagerStateLogic.parent(source.root, path)?.let { up -> val goUp: () -> Unit = { navigate(up) }; goUp },
+            onUp = FileManagerStateLogic.parent(navRoot, path)?.let { up -> val goUp: () -> Unit = { navigate(up) }; goUp },
             allowTyping = !netMode,
             showJumps = local,
         )
 
-        if (selected.isEmpty()) {
-            FmSortBar(
-                sort = sort,
-                onSort = { requestSort(it) },
-                chain = chain,
-                onChain = { chainDialog = true },
-                grid = grid,
-                onGrid = { grid = it; FmPrefs.saveLastGrid(context, it); FileSettings.notifyChanged() },
-            )
-        }
+        // Bleibt auch bei aktiver Auswahl: die Liste springt nicht unter dem Finger, und „Ähnlichkeit“ braucht eine gewählte Datei
+        FmSortBar(
+            sort = sort,
+            onSort = { requestSort(it) },
+            chain = chain,
+            onChain = { chainDialog = true },
+            grid = grid,
+            onGrid = { grid = it; FmPrefs.saveLastGrid(context, it); FileSettings.notifyChanged() },
+        )
 
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         val hiddenN = rawItems.hiddenCount()
-        if (!showHidden && hiddenN > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("$hiddenN versteckte Einträge ausgeblendet", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { FileSettings.toggleHidden(context) }) { Text("Zeigen") }
-            }
+        val nomedia = rawItems.hasNomedia()
+        // Platz für den Ladebalken immer freihalten, sonst springt die Liste bei jedem Laden
+        Box(Modifier.fillMaxWidth().height(4.dp)) {
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Ordner wird geladen" })
         }
-        if (rawItems.hasNomedia()) {
-            Text(
-                "Dieser Ordner enthält .nomedia: Galerie und Medienbibliothek ignorieren ihn.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         JobListBar()
         prog?.let { p ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -1331,21 +1370,67 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         }
         sortNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
 
-        FmFileList(
-            items = items,
-            grid = grid,
-            selected = selected,
-            actions = actions,
-            onToggle = { item ->
-                selected = if (item.path in selected) selected - item.path else selected + item.path
-            },
-            modifier = Modifier.weight(1f),
-            thumbs = local,
-            navMemory = navScroll,
-            navKey = path,
-            onSelectionChange = { selected = it },
-            extraInfo = { f -> if (sort.key == FmSortKey.SIMILARITY || (chainOn && chain.any { it.key == FmSortKey.SIMILARITY })) FmSortExt.similarityText(extScores[f.path]) else null },
-        )
+        val footer: (@Composable () -> Unit)? = if ((!showHidden && hiddenN > 0) || nomedia) {
+            {
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    if (!showHidden && hiddenN > 0) {
+                        FlowRow {
+                            Text(FmLogic.hiddenText(hiddenN), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 16.dp))
+                            TextButton(onClick = { FileSettings.toggleHidden(context) }) { Text("Zeigen") }
+                        }
+                    }
+                    if (nomedia) {
+                        Text(
+                            "Dieser Ordner enthält .nomedia: Galerie und Medienbibliothek ignorieren ihn.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        when (FmLogic.listState(loadedTab == tab, error != null, rawItems.size, hiddenN, showHidden)) {
+            FmListState.ERROR -> FmListHint(
+                title = if (netMode) "Der Server-Ordner lässt sich nicht öffnen" else "Der Ordner lässt sich nicht öffnen",
+                text = error,
+                modifier = Modifier.weight(1f),
+                actionLabel = "Erneut versuchen",
+                onAction = { reload++ },
+            )
+            FmListState.EMPTY -> FmListHint(
+                title = "Dieser Ordner ist leer",
+                text = when {
+                    local -> "Unten kannst du einen Ordner oder eine Datei anlegen."
+                    netMode -> "Unten kannst du einen Ordner anlegen."
+                    else -> null
+                },
+                modifier = Modifier.weight(1f),
+            )
+            FmListState.ONLY_HIDDEN -> FmListHint(
+                title = "Hier gibt es nur Verstecktes",
+                text = FmLogic.hiddenText(hiddenN) + ".",
+                modifier = Modifier.weight(1f),
+                actionLabel = "Zeigen",
+                onAction = { FileSettings.toggleHidden(context) },
+            )
+            FmListState.LOADING, FmListState.CONTENT -> FmFileList(
+                items = items,
+                grid = grid,
+                selected = selected,
+                actions = actions,
+                onToggle = { item ->
+                    selected = if (item.path in selected) selected - item.path else selected + item.path
+                },
+                modifier = Modifier.weight(1f),
+                thumbs = local,
+                navMemory = navScroll,
+                navKey = path,
+                onSelectionChange = { selected = it },
+                extraInfo = { f -> if (sort.key == FmSortKey.SIMILARITY || (chainOn && chain.any { it.key == FmSortKey.SIMILARITY })) FmSortExt.similarityText(extScores[f.path]) else null },
+                footer = footer,
+            )
+        }
 
         SnackbarHost(snack)
 
@@ -1360,7 +1445,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 ) {
                     Text(
                         FileClipboard.countLabel(nc.paths.size) + if (nc.cut) " (ausgeschnitten)" else " (kopiert)",
-                        modifier = Modifier.padding(start = 12.dp),
+                        modifier = Modifier.weight(1f).padding(start = 12.dp),
                     )
                     Row {
                         TextButton(onClick = { netClip = null }) { Text("Abbrechen") }
@@ -1395,19 +1480,12 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                     add(FmMoreAction("Duplikate finden") { dupEntries = chosen })
                     if (chosen.size == 1) add(FmMoreAction("Eigenschaften") { dialog = FileDialog.Props(chosen[0]) })
                 } else emptyList(),
+                direct = if (local) listOf(
+                    FmMoreAction("Verschieben nach…") { dialog = FileDialog.PickTarget(chosen, true) },
+                    FmMoreAction("Kopieren nach…") { dialog = FileDialog.PickTarget(chosen, false) },
+                    FmMoreAction("Teilen") { shareFiles(context, chosen) },
+                ) else emptyList(),
             )
-            if (local) {
-                // Häufige Ziele der Auswahl direkt erreichbar
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(onClick = { dialog = FileDialog.PickTarget(chosen, true) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Verschieben nach…") }
-                    OutlinedButton(onClick = { dialog = FileDialog.PickTarget(chosen, false) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Kopieren nach…") }
-                    OutlinedButton(onClick = { shareFiles(context, chosen) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Teilen") }
-                }
-            }
         } else {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
@@ -1516,7 +1594,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                     )
                 },
                 confirmButton = {
-                    Row {
+                    FlowRow {
                         if (canTrash) {
                             TextButton(onClick = {
                                 dialog = null
@@ -1536,6 +1614,8 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         is FileDialog.Rename -> NameDialog(
             title = "Umbenennen",
             initial = d.item.name,
+            fileName = true,
+            renaming = true,
             onOk = { name ->
                 dialog = null
                 val netId = tab.netId
@@ -1548,7 +1628,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                                 d.item.path.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }, clean,
                             )
                             NetFileSources.rename(conn, d.item.path, to, netStore.password(netId).orEmpty())
-                                .exceptionOrNull()?.let { "Umbenennen fehlgeschlagen: ${it.message}" }
+                                .exceptionOrNull()?.let { "Umbenennen hat nicht geklappt. ${JobErrorText.network(it)}" }
                         }
                     }
                 } else {
@@ -1584,7 +1664,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                         FileNaming.validate(clean) ?: if (conn == null) "Verbindung nicht gefunden" else {
                             NetFileSources.mkdir(
                                 conn, FileManagerStateLogic.joinRemote(parent, clean), netStore.password(netId).orEmpty(),
-                            ).exceptionOrNull()?.let { "Ordner anlegen fehlgeschlagen: ${it.message}" }
+                            ).exceptionOrNull()?.let { "Der Ordner wurde nicht angelegt. ${JobErrorText.network(it)}" }
                         }
                     }
                 } else {
@@ -1647,35 +1727,38 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 val vols = StorageRoots.volumes(context).map { it.path }
                 StorageLogic.trashDir(StorageLogic.volumeFor(path, vols) ?: LocalFiles.root)
             }
-            val trashEntries by produceState<List<TrashEntry>>(emptyList(), trashTick) {
+            // null = wird noch gelesen: der Dialog erscheint erst danach, sonst stünde kurz „leer“ da
+            val trashEntries by produceState<List<TrashEntry>?>(null, trashTick) {
                 value = withContext(Dispatchers.IO) { FileOps.listTrash(trashPath) }
             }
-            TrashDialog(
-                entries = trashEntries,
-                onRestore = { list ->
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { FileOps.restore(list) }
-                        report(r, "Wiederhergestellt")
-                        trashTick++
-                        reload++
-                    }
-                },
-                onPurge = { list ->
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { FileOps.purge(list) }
-                        report(r, "Endgültig gelöscht")
-                        trashTick++
-                    }
-                },
-                onEmpty = {
-                    scope.launch {
-                        val r = withContext(Dispatchers.IO) { FileOps.emptyTrash(trashPath) }
-                        report(r, "Papierkorb geleert")
-                        trashTick++
-                    }
-                },
-                onDismiss = { dialog = null },
-            )
+            trashEntries?.let { list ->
+                TrashDialog(
+                    entries = list,
+                    onRestore = { chosen ->
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { FileOps.restore(chosen) }
+                            report(r, "Wiederhergestellt")
+                            trashTick++
+                            reload++
+                        }
+                    },
+                    onPurge = { chosen ->
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { FileOps.purge(chosen) }
+                            report(r, "Endgültig gelöscht")
+                            trashTick++
+                        }
+                    },
+                    onEmpty = {
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { FileOps.emptyTrash(trashPath) }
+                            report(r, "Papierkorb geleert")
+                            trashTick++
+                        }
+                    },
+                    onDismiss = { dialog = null },
+                )
+            }
         }
         is FileDialog.Extract -> AlertDialog(
             onDismissRequest = { dialog = null },
@@ -1732,6 +1815,8 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         is FileDialog.RenameBookmark -> NameDialog(
             title = "Lesezeichen umbenennen",
             initial = d.label,
+            fileName = false,
+            renaming = false,
             onOk = { name ->
                 dialog = null
                 StorageRoots.saveBookmarks(
