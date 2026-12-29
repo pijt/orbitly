@@ -248,7 +248,7 @@ class WindowFrame(
      * Mit Fokus gehören Tastatur und Zurück-Taste diesem Fenster, ohne Fokus der App darunter.
      * Tippen im Fenster holt ihn, Tippen außerhalb gibt ihn ab; eine Kugel hat ihn nie.
      */
-    private fun setFocusable(on: Boolean) {
+    private fun setWindowFocus(on: Boolean) {
         if (!focusManaged) return
         val f = WindowFocusLogicR18.flags(params.flags, on && !minimized, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         if (f == params.flags) return
@@ -256,20 +256,20 @@ class WindowFrame(
         update()
     }
 
-    fun takeFocus() = setFocusable(true)
+    fun takeFocus() = setWindowFocus(true)
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            if (WindowFocusLogicR18.releases(ev.rawX, ev.rawY, keepFocusArea())) setFocusable(false)
+            if (WindowFocusLogicR18.releases(ev.rawX, ev.rawY, keepFocusArea())) setWindowFocus(false)
             return false
         }
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) setFocusable(true)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) setWindowFocus(true)
         return super.dispatchTouchEvent(ev)
     }
 
     /** TalkBack tippt nicht wirklich: Wandert seine Markierung in das Fenster, braucht es die Tastatur ebenso. */
     override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) setFocusable(true)
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) setWindowFocus(true)
         return super.onRequestSendAccessibilityEvent(child, event)
     }
 
