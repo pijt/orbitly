@@ -58,6 +58,13 @@ class RecCarver(
         private var badTries = 0
         private var reported = 0L
 
+        /**
+         * Guthaben für Lesen, das zu keinem heilen Fund führt. In echten Daten reicht es immer; bei absichtlich verschachtelten
+         * Ketten (jeder Sektor beginnt eine, alle laufen bis zum Schluss) würde dasselbe Stück sonst millionenfach gelesen.
+         */
+        private var credit = FIRST_CREDIT
+        private val examined = LongArray(RecCarveFormats.TAR + 1)
+
         fun close() = formats.close()
 
         fun scan() {
@@ -98,6 +105,7 @@ class RecCarver(
                     continue
                 }
                 flushBad()
+                credit += got * CREDIT_PER_BYTE
                 step = minOf(BLOCK, step * 2)
                 pos = scanBlock(pos, got)
                 report(minOf(pos, size))
@@ -127,6 +135,19 @@ class RecCarver(
         }
 
         private fun examine(format: Int, start: Long): Boolean {
+            // Guthaben verbraucht: Was dieselbe Prüfung schon durchlaufen hat, nicht noch einmal lesen.
+            if (credit < 0 && start < examined[format]) return false
+            val before = reader.windowBytes
+            reader.reach = start
+            val found = parse(format, start)
+            if (!found || hit.quality != RecQuality.GOOD) {
+                credit -= reader.windowBytes - before
+                examined[format] = maxOf(examined[format], reader.reach)
+            }
+            return found
+        }
+
+        private fun parse(format: Int, start: Long): Boolean {
             hit.reset(start)
             val ok = try {
                 formats.parse(format, start, hit)
@@ -155,7 +176,7 @@ class RecCarver(
                         origin = RecOrigin.CARVED,
                         quality = hit.quality,
                         location = RecLocation.Extents(listOf(RecExtent(start, hit.end - start))),
-                        note = hit.note,
+                        note = hit.note ?: NOTE_LAYOUT.takeIf { hit.extension !in CONTENT_CHECKED },
                     ),
                 )
             }
@@ -199,6 +220,12 @@ class RecCarver(
         const val SECTOR = 512
         internal const val BLOCK = 1024 * 1024
         private const val PROGRESS_STEP = 4L * BLOCK
+        private const val FIRST_CREDIT = 512L * BLOCK
+        private const val CREDIT_PER_BYTE = 4L
+
+        /** Bei diesen Formaten wird der Inhalt selbst durchgelesen; bei allen anderen fällt ein fremdes Stück darin nicht auf. */
+        private val CONTENT_CHECKED = setOf("jpg", "png", "gif", "flac", "ogg", "ogv", "opus", "mp3", "gz")
+        internal const val NOTE_LAYOUT = "Geprüft ist nur der Aufbau. Lag die Datei zerstückelt, können fremde Teile darin sein."
         private const val BAD_SINGLE = 64
         private const val BAD_LONG = 64L * BLOCK
 

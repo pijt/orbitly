@@ -33,6 +33,11 @@ internal class RecCarveReader(private val source: RecBlockSource, private val si
     private var windowLength = 0
     private var windowNext = WINDOW_MIN
 
+    /** Bisher über das Fenster gelesene Bytes und die am weitesten hinten gelesene Stelle seit dem letzten Zurücksetzen. */
+    var windowBytes = 0L
+        private set
+    var reach = 0L
+
     /** Gerade benutzter Puffer; nach [ensure] liegt das gesuchte Byte darin. */
     var active: ByteArray = main
         private set
@@ -191,6 +196,8 @@ internal class RecCarveReader(private val source: RecBlockSource, private val si
         }
         if (got <= offset - start) throw RecCarveStop(RecCarveStop.UNREADABLE, start)
         windowLength = got
+        windowBytes += got
+        reach = maxOf(reach, start + got)
     }
 
     private fun readFully(offset: Long, target: ByteArray, length: Int): Int {

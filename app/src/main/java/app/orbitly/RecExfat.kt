@@ -134,12 +134,13 @@ internal class RecExfatTree(
         // In gelöschten Ordnern kann alles Mögliche stehen: Dort zählt nur, was nachweislich ein Eintrag ist.
         if (inDeleted && !intact) return
         if (isFolder) {
-            if (dir.depth >= RecFatPath.MAX_DEPTH) return
+            if (dir.depth >= RecFatPath.MAX_DEPTH || !findings.mayQueue(live.size + gone.size)) return
+            if (!isGone && visited[start.toInt()]) return
             val child = RecFatDir(
-                RecFatPath.join(dir.path, name), start.toInt(), dir.depth + 1,
+                findings.path(dir.path, name), start.toInt(), dir.depth + 1,
                 clusters = (size - 1) / geo.clusterBytes + 1, contiguous = contiguous,
             )
-            if (isGone) gone.addLast(child) else if (!visited[child.start]) live.addLast(child)
+            if (isGone) gone.addLast(child) else live.addLast(child)
             return
         }
         val written = stream.recU64(8)

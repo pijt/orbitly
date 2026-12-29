@@ -37,12 +37,23 @@ internal class RecFatEntry(
 /** Gemeinsames Ergebnis des Verzeichnis-Durchlaufs. */
 internal class RecFatFindings {
     val deleted = ArrayList<RecFatEntry>()
+    private var pathChars = 0L
     private var keys = LongArray(1024)
     private var count = 0
 
     fun addDeleted(entry: RecFatEntry) {
         if (deleted.size < MAX_DELETED) deleted.add(entry)
     }
+
+    /** Wie [RecFatPath.join]; sind die Pfade zusammen unsinnig lang, bleibt nur der letzte Teil. */
+    fun path(folder: String, name: String): String {
+        val path = if (pathChars < MAX_PATH_CHARS) RecFatPath.join(folder, name) else "…/$name"
+        pathChars += path.length
+        return path
+    }
+
+    /** Darf bei [waiting] noch nicht gelesenen Ordnern ein weiterer dazu? */
+    fun mayQueue(waiting: Int): Boolean = waiting < MAX_WAITING
 
     fun addLive(start: Long, size: Long) {
         if (size <= 0 || start < 2 || start > Int.MAX_VALUE || count >= MAX_LIVE) return
@@ -67,6 +78,8 @@ internal class RecFatFindings {
     private companion object {
         const val MAX_DELETED = 200_000
         const val MAX_LIVE = 4_000_000
+        const val MAX_WAITING = 200_000
+        const val MAX_PATH_CHARS = 8_000_000L
     }
 }
 
@@ -244,9 +257,10 @@ internal class RecFatTree(
         val highLost = gone && geo.type == RecFatType.FAT32 && high == 0 && geo.maxCluster > 0xFFFF
         if (!highLost && !geo.valid(start.toLong())) return
         if (isFolder) {
-            if (dir.depth >= RecFatPath.MAX_DEPTH) return
-            val child = RecFatDir(RecFatPath.join(dir.path, name), start, dir.depth + 1, highLost = highLost)
-            if (gone) this.gone.addLast(child) else if (!visited[start]) live.addLast(child)
+            if (dir.depth >= RecFatPath.MAX_DEPTH || !findings.mayQueue(live.size + this.gone.size)) return
+            if (!gone && visited[start]) return
+            val child = RecFatDir(findings.path(dir.path, name), start, dir.depth + 1, highLost = highLost)
+            if (gone) this.gone.addLast(child) else live.addLast(child)
         } else if (size in 1..geo.capacity) {
             findings.addDeleted(
                 RecFatEntry(

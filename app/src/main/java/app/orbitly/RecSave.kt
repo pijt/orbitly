@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 data class RecSaveProblem(val name: String, val reason: String)
 
@@ -79,7 +80,15 @@ class RecSaver(
 
     private class Copied(var good: Long = 0, var written: Long = 0, var gaps: Boolean = false)
 
+    /** Entstehende Datei: endgültiger Name mit Nummer [number] (1 = ohne Nummer). */
+    private class Part(val file: File, val number: Int)
+
     private var reported = 0L
+    private var unchecked = 0L
+    private var target = File("")
+
+    /** Je Name die zuletzt vergebene Nummer: Tausende gleichnamige Funde sollen nicht jedes Mal von vorn zählen. */
+    private val numbers = HashMap<String, Int>()
 
     /** [progress]: geschriebene Bytes, alle Bytes, fertige Dateien. */
     fun save(items: List<RecEntry>, dir: File, progress: (Long, Long, Int) -> Unit = { _, _, _ -> }): RecSaveReport {
@@ -90,6 +99,9 @@ class RecSaver(
         var tried = 0
         var abort: String? = null
         reported = 0L
+        unchecked = 0L
+        target = dir
+        numbers.clear()
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             return RecSaveReport(dir.path, 0, incomplete, failed, items.size, NO_FOLDER)
         }
@@ -131,7 +143,8 @@ class RecSaver(
 
     /** null = vollständig, sonst der Grund, warum die Datei nur teilweise gerettet ist. */
     private fun saveOne(entry: RecEntry, name: String, dir: File, onBytes: (Long) -> Unit): String? {
-        val part = createPart(dir, name)
+        val created = createPart(dir, name)
+        val part = created.file
         try {
             val copied = Copied()
             val out = try { FileOutputStream(part) } catch (e: IOException) { throw WriteFailed(e) }
@@ -145,7 +158,7 @@ class RecSaver(
             }
             if (copied.good == 0L) throw IOException("nichts lesbar")
             entry.found.modifiedAt?.takeIf { it > 0 }?.let { part.setLastModified(it) }
-            publish(part, dir, name)
+            publish(created, dir, name)
             return when {
                 copied.gaps -> "Teile waren nicht lesbar oder fehlen."
                 entry.found.quality == RecQuality.PARTIAL -> "Gespeichert, aber vermutlich beschädigt."
@@ -157,27 +170,46 @@ class RecSaver(
         }
     }
 
-    private fun createPart(dir: File, name: String): File {
+    /** Auch eine Verknüpfung ins Leere belegt ihren Namen. */
+    private fun taken(file: File): Boolean = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private fun numbered(name: String, n: Int): String = if (n == 1) name else FileNaming.numbered(name, n)
+
+    private fun createPart(dir: File, name: String): Part {
         try {
+            var n = numbers[name] ?: 1
+            var refused = 0
             while (true) {
-                val free = FileNaming.unique(name) { File(dir, it).exists() || File(dir, it + PART).exists() }
+                if (isCancelled()) throw Cancelled()
+                val free = numbered(name, n)
                 val part = File(dir, free + PART)
-                if (part.createNewFile()) return part
+                if (!taken(File(dir, free)) && !taken(part)) {
+                    if (part.createNewFile()) {
+                        numbers[name] = n
+                        return Part(part, n)
+                    }
+                    if (++refused >= MAX_REFUSED) throw IOException("kein freier Name")
+                }
+                n++
             }
+        } catch (e: Cancelled) {
+            throw e
         } catch (e: IOException) {
             throw WriteFailed(e)
         }
     }
 
     /** Benennt um, ohne je eine vorhandene Datei zu ersetzen. */
-    private fun publish(part: File, dir: File, name: String) {
+    private fun publish(part: Part, dir: File, name: String) {
+        var n = part.number
         while (true) {
-            val target = File(dir, FileNaming.unique(name) { File(dir, it).exists() })
+            if (isCancelled()) throw Cancelled()
             try {
-                Files.move(part.toPath(), target.toPath())
+                Files.move(part.file.toPath(), File(dir, numbered(name, n)).toPath())
+                numbers[name] = n
                 return
             } catch (e: FileAlreadyExistsException) {
-                continue
+                n++
             } catch (e: IOException) {
                 throw WriteFailed(e)
             }
@@ -215,6 +247,7 @@ class RecSaver(
             override fun write(b: ByteArray, off: Int, len: Int) {
                 try {
                     out.write(b, off, len)
+                    checkRoom(len)
                 } catch (e: IOException) {
                     throw WriteFailed(e).also { writeError = it }
                 }
@@ -302,12 +335,25 @@ class RecSaver(
     }
 
     private fun write(out: OutputStream, buf: ByteArray, n: Int) {
-        try { out.write(buf, 0, n) } catch (e: IOException) { throw WriteFailed(e) }
+        try {
+            out.write(buf, 0, n)
+            checkRoom(n)
+        } catch (e: IOException) {
+            throw WriteFailed(e)
+        }
+    }
+
+    /** Die Größe steht vorher nicht immer fest, und auch andere Apps schreiben: Die Reserve bleibt trotzdem frei. */
+    private fun checkRoom(written: Int) {
+        unchecked += written
+        if (unchecked < CHECK_ROOM_EVERY) return
+        unchecked = 0L
+        if (freeBytes(target) < RecSpace.RESERVE) throw IOException(NO_ROOM)
     }
 
     private fun isFull(e: IOException, dir: File): Boolean {
         val text = e.message.orEmpty()
-        return "ENOSPC" in text || "No space left" in text || "EDQUOT" in text ||
+        return NO_ROOM in text || "ENOSPC" in text || "No space left" in text || "EDQUOT" in text ||
             (dir.isDirectory && freeBytes(dir) < CHUNK)
     }
 
@@ -315,6 +361,9 @@ class RecSaver(
         const val PART = ".orbitly-teil"
         private const val CHUNK = 128 * 1024
         private const val MAX_BAD_IN_ROW = 16
+        private const val MAX_REFUSED = 100
+        private const val CHECK_ROOM_EVERY = 8L * 1024 * 1024
+        private const val NO_ROOM = "Reserve erreicht"
 
         const val CANCELLED = "Das Speichern wurde abgebrochen. Bereits gerettete Dateien bleiben erhalten."
         const val LOST = "Der Datenträger ist nicht mehr erreichbar. Bitte wieder einstecken und die Suche neu starten."

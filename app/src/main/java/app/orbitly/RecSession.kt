@@ -40,15 +40,21 @@ class RecSharedSource(
         } catch (e: IOException) {
             failures++
             // Die Quelle meldet das Abziehen selbst; sonst entscheidet die Probe an einer zuvor lesbaren Stelle.
-            if (e is RecSourceGoneException || (failures == 2 || failures % 16 == 0) && !answers()) isLost = true
+            if (e is RecSourceGoneException || (failures == 2 || failures % 16 == 0) && !answers()) lose()
             throw e
         }
     }
 
     /** Kontrollzugriff nach einem Suchschritt: Ein Scanner kann nach dem Abziehen still enden. false = Datenträger weg. */
     fun check(): Boolean = lock.withLock {
-        if (!closed && !isLost && !answers()) isLost = true
+        if (!closed && !isLost && !answers()) lose()
         !isLost
+    }
+
+    /** Der Datenträger ist weg: Verbindung gleich freigeben, nicht erst beim Schließen der Suche. Aufruf unter [lock]. */
+    private fun lose() {
+        isLost = true
+        close()
     }
 
     /**

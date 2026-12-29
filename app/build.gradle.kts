@@ -51,6 +51,8 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
+            // Fehler mit vollständiger Spur ins CI-Log, die Berichte sind dort nicht direkt lesbar.
+            all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
         }
     }
 

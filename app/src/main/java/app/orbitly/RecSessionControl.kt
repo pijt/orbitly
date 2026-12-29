@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
@@ -124,8 +125,9 @@ object RecControl {
         val folder = p.getString(KEY_FOLDER, null)
         p.edit().clear().apply()
         val message = if (what == "save") {
-            "Das letzte Speichern wurde unterbrochen, weil die App beendet wurde. Bereits gerettete Dateien liegen in „" +
-                folder?.let { DownloadsLogic.friendlyFolder("$it/x") }.orEmpty() + "“. Für die übrigen bitte neu suchen."
+            HideRules.init(context)
+            PrivateAreas.init(context)
+            RecTexts.saveInterrupted(RecPrivacy.folderToName(folder, HideRules::isHiddenPath)?.let { DownloadsLogic.friendlyFolder("$it/x") })
         } else {
             "Die letzte Suche wurde unterbrochen, weil die App beendet wurde. Am Datenträger wurde nichts verändert. Bitte neu starten."
         }
@@ -143,14 +145,16 @@ object RecControl {
 
     /** Verlässt den bisherigen Schritt und gibt eine geöffnete Quelle frei. */
     private fun leaveTo(target: RecStage) {
-        val old = _stage.value
-        val used = when (old) {
-            is RecStage.Opening -> old.info
-            is RecStage.Choose -> old.opened.info
-            is RecStage.Search -> old.session.info
-            else -> null
+        // Austauschen in einem Zug: Wird im selben Moment das Öffnen fertig, bliebe die Quelle sonst für immer offen.
+        val old = _stage.getAndUpdate { now ->
+            val used = when (now) {
+                is RecStage.Opening -> now.info
+                is RecStage.Choose -> now.opened.info
+                is RecStage.Search -> now.session.info
+                else -> null
+            }
+            if (used?.type == RecSourceType.USB_STORAGE) withReplugNote(target) else target
         }
-        _stage.value = if (used?.type == RecSourceType.USB_STORAGE) withReplugNote(target) else target
         when (old) {
             is RecStage.Choose -> scope.launch { old.opened.source.close() }
             is RecStage.Search -> {
@@ -239,6 +243,8 @@ object RecControl {
     }
 
     fun startLeftovers(context: Context, useShizuku: Boolean = true) {
+        // Doppeltes Antippen: Die erste Suche läuft schon.
+        val from = _stage.value as? RecStage.Start ?: return
         watchPrivateMode
         val app = context.applicationContext
         val session = RecSession("Reste auf diesem Gerät", info = null, source = null, isPrivate = PrivateMode.active)
@@ -254,10 +260,11 @@ object RecControl {
             }
             gateway.leftovers(app, visible, useShizuku)
         }
-        launchSearch(app, session, listOf(search))
+        launchSearch(app, session, listOf(search), from)
     }
 
     fun startSearch(context: Context, opened: RecOpened, thorough: Boolean, kinds: Set<RecKind>) {
+        val from = (_stage.value as? RecStage.Choose)?.takeIf { it.opened === opened } ?: return
         val session = RecSession(opened.info.title, opened.info, opened.source, kinds)
         val steps = ArrayList<RecStep>()
         val readable = opened.volumes.filter { it.supported }
@@ -267,11 +274,11 @@ object RecControl {
         }
         if (thorough) steps += RecStep("Suche am Inhalt") { gateway.contentScanner(kinds).scan(opened.source, it) }
         if (steps.isEmpty()) return
-        launchSearch(context.applicationContext, session, steps)
+        launchSearch(context.applicationContext, session, steps, from)
     }
 
-    private fun launchSearch(app: Context, session: RecSession, steps: List<RecStep>) {
-        _stage.value = RecStage.Search(session)
+    private fun launchSearch(app: Context, session: RecSession, steps: List<RecStep>, from: RecStage) {
+        if (!_stage.compareAndSet(from, RecStage.Search(session))) return
         prefs(app).edit().putString(KEY_RUNNING, "search").remove(KEY_FOLDER).apply()
         session.searchJob = Jobs.submit(
             context = app,

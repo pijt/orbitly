@@ -41,6 +41,7 @@ object RecTexts {
     const val THOROUGH = "Gründliche Suche"
     const val THOROUGH_HELP =
         "Liest zusätzlich den ganzen Datenträger und erkennt Dateien am Inhalt, dann ohne Namen und Ordner. " +
+            "Auch Dateien, die gar nicht gelöscht sind, erscheinen dabei. " +
             "Die Dauer hängt von der Größe ab; bei großen Datenträgern können es Stunden sein."
     const val UNKNOWN_SYSTEM =
         "Das Inhaltsverzeichnis dieses Datenträgers ist unbekannt oder beschädigt. Die gründliche Suche kann trotzdem Dateien am Inhalt erkennen."
@@ -52,6 +53,11 @@ object RecTexts {
 
     fun noSpace(t: RecTargetInfo): String =
         "Nicht genug Platz: Es fehlen ${ProgressFormat.bytes(t.missingBytes)}. Bitte weniger Dateien auswählen, Platz schaffen oder einen anderen Ordner wählen."
+
+    /** [folder] null: unbekannt oder zurzeit verborgen, dann wird er nicht genannt. */
+    fun saveInterrupted(folder: String?): String =
+        "Das letzte Speichern wurde unterbrochen, weil die App beendet wurde. Bereits gerettete Dateien liegen " +
+            (if (folder == null) "im gewählten Zielordner" else "in „$folder“") + ". Für die übrigen bitte neu suchen."
 
     fun phaseTitle(s: RecSearchState): String = when (s.phase) {
         RecPhase.RUNNING -> "Suche läuft"

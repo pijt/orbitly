@@ -29,17 +29,28 @@ internal class RecFatResolver(
     private val shared = BitSet()
     private val seen = BitSet()
     private var chainBudget = 1L shl 28
+    private var extentBudget = MAX_EXTENTS
+
+    /** Eintrag mit endgültigem Anfang; [guessed]: am Inhalt wiedergefunden. */
+    private class Place(
+        val entry: RecFatEntry, val start: Int, val sign: RecFatSignature.Result, val guessed: Boolean, val note: String?,
+    )
 
     fun resolve(sink: RecSink, progress: (Double) -> Unit) {
         val entries = unique(findings.deleted.filter { it.highLost || !findings.isLive(it.start, it.size) })
-        for ((index, entry) in entries.withIndex()) {
-            if (index and 0xFF == 0) io.checkCancel()
-            if (!entry.highLost) claim(plan(entry, entry.start))
-        }
+        // Erst alle Anfänge bestimmen und alle Bereiche vormerken: Nur so fällt jede Überschneidung auf, egal in welcher Reihenfolge.
+        val places = ArrayList<Place>(entries.size)
         for ((index, entry) in entries.withIndex()) {
             io.checkCancel()
-            progress(index.toDouble() / entries.size)
-            item(entry)?.let { sink.found(it) }
+            progress(index.toDouble() / entries.size * 0.8)
+            val place = locate(entry) ?: continue
+            claim(plan(entry, place.start))
+            places += place
+        }
+        for ((index, place) in places.withIndex()) {
+            io.checkCancel()
+            progress(0.8 + index.toDouble() / places.size * 0.2)
+            item(place)?.let { sink.found(it) }
         }
     }
 
@@ -161,10 +172,11 @@ internal class RecFatResolver(
         return runs to last
     }
 
-    private fun item(entry: RecFatEntry): RecFound? {
+    /** Bestimmt den Anfang; null, wenn die Datei noch vorhanden oder nicht auffindbar ist. */
+    private fun locate(entry: RecFatEntry): Place? {
         val extension = RecFatNames.extension(entry.name)
         val strong = RecFatSignature.isStrong(extension)
-        val notes = ArrayList<String>()
+        var note: String? = null
         var start = entry.start
         var sign = RecFatSignature.Result.UNKNOWN
         if (geo.valid(start.toLong())) {
@@ -180,7 +192,7 @@ internal class RecFatResolver(
                 start = hit.cluster
                 sign = RecFatSignature.Result.MATCH
                 guessed = true
-                notes += if (hit.unique) {
+                note = if (hit.unique) {
                     "Die Startposition war beim Löschen beschädigt und wurde am Inhalt wiedergefunden."
                 } else {
                     "Die Startposition war beschädigt. Mehrere Stellen passen, gewählt wurde die wahrscheinlichste."
@@ -189,13 +201,23 @@ internal class RecFatResolver(
                 return null
             }
         }
-        val plan = plan(entry, start)
+        return Place(entry, start, sign, guessed, note)
+    }
+
+    private fun item(place: Place): RecFound? {
+        val entry = place.entry
+        val sign = place.sign
+        val guessed = place.guessed
+        val extension = RecFatNames.extension(entry.name)
+        val strong = RecFatSignature.isStrong(extension)
+        val notes = ArrayList<String>()
+        place.note?.let { notes += it }
+        val plan = limited(plan(entry, place.start))
         val extents = extents(plan, entry.size)
         val bytes = extents.sumOf { it.length }
         if (bytes == 0L) return null
 
         val overlaps = (plan.runs.indices step 2).any { touches(shared, plan.runs[it], plan.runs[it + 1]) }
-        if (entry.highLost) claim(plan)
         val clusters = plan.runs.indices.step(2).sumOf { plan.runs[it + 1] }
         val wrongContent = strong && sign == RecFatSignature.Result.MISMATCH
         val partial = plan.skipped || plan.truncated || plan.overwritten || plan.startUsed || wrongContent
@@ -232,6 +254,15 @@ internal class RecFatResolver(
             modifiedAt = entry.modifiedAt,
             note = notes.joinToString(" ").ifEmpty { null },
         )
+    }
+
+    /** Begrenzt die Abschnitte aller Funde zusammen, damit absichtlich zerstückelte Abbilder nicht den Speicher füllen. */
+    private fun limited(plan: Plan): Plan {
+        val runs = plan.runs.size / 2
+        val room = maxOf(extentBudget, MIN_EXTENTS)
+        extentBudget -= minOf(runs, room)
+        if (runs <= room) return plan
+        return Plan(plan.runs.copyOf(room * 2), plan.skipped, truncated = true, plan.overwritten, plan.startUsed, plan.assumed)
     }
 
     private fun signature(cluster: Int, extension: String, size: Long): RecFatSignature.Result {
@@ -278,6 +309,8 @@ internal class RecFatResolver(
         const val MAX_GAP = 65_536
         const val MAX_ASSUMED_RUNS = 4096
         const val MAX_CHAIN_RUNS = 65_536
+        const val MAX_EXTENTS = 1_000_000
+        const val MIN_EXTENTS = 4
         val TEMPORARY = setOf("tmp", "temp", "part", "crdownload")
     }
 }

@@ -308,6 +308,8 @@ private fun RecSavingPage(session: RecSession, s: RecSaveState.Running) {
 @Composable
 private fun RecReportPage(report: RecSaveReport, onBack: () -> Unit) {
     val context = LocalContext.current
+    // Ein privater Zielordner darf nach dem Verlassen des Privat-Modus hier nicht mehr stehen.
+    val folder = RecPrivacy.folderToName(report.folder, HideRules::isHiddenPath)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
             item {
@@ -319,7 +321,7 @@ private fun RecReportPage(report: RecSaveReport, onBack: () -> Unit) {
                     Text("Fehlgeschlagen: ${report.failed.size}")
                     if (report.notTried > 0) Text("Nicht mehr versucht: ${report.notTried}")
                     if (report.saved + report.incomplete.size > 0) {
-                        Text("Gespeichert in: ${DownloadsLogic.friendlyFolder(report.folder + "/x")}")
+                        if (folder != null) Text("Gespeichert in: ${DownloadsLogic.friendlyFolder("$folder/x")}")
                         Text(RecTexts.CHECK_FIRST)
                     }
                 }
@@ -329,8 +331,8 @@ private fun RecReportPage(report: RecSaveReport, onBack: () -> Unit) {
         }
         HorizontalDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (report.saved + report.incomplete.size > 0) {
-                Button(onClick = { RecFolder.open(context, report.folder) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            if (folder != null && report.saved + report.incomplete.size > 0) {
+                Button(onClick = { RecFolder.open(context, folder) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("Ordner öffnen")
                 }
             }

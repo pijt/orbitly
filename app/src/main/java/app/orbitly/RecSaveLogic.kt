@@ -158,9 +158,12 @@ class RecCollector(private val limit: Int = MAX_ITEMS) {
             return sameType && (entry.sizeBytes == carved.sizeBytes || entry.quality == RecQuality.GOOD)
         }
 
-        /** Name, Ordner und Größe kommen vom Eintrag; ein am Inhalt bestätigter Fund verbessert die Einschätzung. */
+        /**
+         * Name, Ordner und Größe kommen vom Eintrag. Ein am Inhalt bestätigter Fund verbessert eine ungewisse Einschätzung, aber
+         * nie „beschädigt“ und nicht, wenn er einen Vorbehalt trägt: Dann ist nur der Aufbau geprüft, nicht der Inhalt.
+         */
         fun merged(entry: RecFound, carved: RecFound): RecFound =
-            if (carved.quality == RecQuality.GOOD && entry.location == carved.location && entry.sizeBytes == carved.sizeBytes) {
+            if (entry.quality == RecQuality.UNKNOWN && carved.quality == RecQuality.GOOD && carved.note == null && entry.location == carved.location && entry.sizeBytes == carved.sizeBytes) {
                 entry.copy(quality = RecQuality.GOOD)
             } else {
                 entry
@@ -185,6 +188,9 @@ object RecPrivacy {
      */
     fun mayShow(item: RecFound, hasRules: Boolean, privateActive: Boolean): Boolean =
         privateActive || !hasRules || originKnown(item)
+
+    /** Ordner für Meldungen; null, wenn er zurzeit verborgen ist und deshalb nicht genannt werden darf. */
+    fun folderToName(path: String?, isHidden: (String) -> Boolean): String? = path?.takeUnless(isHidden)
 
     /** Dateien im System-Papierkorb liegen noch in ihrem alten Ordner, auch wenn das der Stamm des Speichers ist. */
     private fun originKnown(item: RecFound): Boolean {
