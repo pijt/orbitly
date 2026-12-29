@@ -50,7 +50,8 @@ object RecLeftovers {
 
     private fun storageHint(context: Context): String? = when {
         Build.VERSION.SDK_INT >= 30 ->
-            if (Environment.isExternalStorageManager()) null
+            // Ohne eingehängten Speicher wirft die Abfrage, statt „nein“ zu sagen.
+            if (runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)) null
             else "Orbitly darf noch nicht auf alle Dateien zugreifen, deshalb können Funde fehlen. " +
                 "Erlaube in den Einstellungen „Zugriff auf alle Dateien“ und suche dann erneut."
         context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ->

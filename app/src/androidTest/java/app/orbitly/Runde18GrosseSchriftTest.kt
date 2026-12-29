@@ -87,6 +87,12 @@ class Runde18GrosseSchriftTest {
         return false
     }
 
+    /** Sichtbare Höhe aller Listen in dp: Bleibt neben dem Kopf genug Platz? */
+    private fun listHeights(): String = runCatching {
+        rule.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes()
+            .joinToString { n -> with(n.layoutInfo.density) { "${n.boundsInRoot.height.toDp().value.toInt()} dp" } }
+    }.getOrDefault("?")
+
     private fun pruefe(cls: Class<out Activity>, was: String, aktion: SemanticsMatcher, bild: String) {
         ActivityScenario.launch<Activity>(Intent(ctx, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { sc ->
             var scale = 0f
@@ -101,7 +107,22 @@ class Runde18GrosseSchriftTest {
                 TestUtil.screenshot(bild)
                 throw AssertionError("$was: Hauptaktion nicht erreichbar (${aktion.description}). ${TestUtil.focusInfo()}")
             }
-            if (exists(matcher and hasAnyAncestor(hasScrollAction()))) rule.onAllNodes(matcher).onFirst().performScrollTo()
+            // Die Liste kann beim Öffnen noch einmal neu laden; dann verschwindet die Zeile kurz und wird erneut gesucht.
+            for (versuch in 1..5) {
+                reach(matcher)
+                val ok = runCatching {
+                    if (exists(matcher and hasAnyAncestor(hasScrollAction()))) rule.onAllNodes(matcher).onFirst().performScrollTo()
+                    rule.waitForIdle()
+                    exists(matcher)
+                }
+                if (ok.getOrDefault(false)) break
+                if (versuch == 5) {
+                    TestUtil.screenshot(bild)
+                    throw AssertionError("$was: Zeile verschwindet beim Scrollen. Sichtbare Listenhöhen: ${listHeights()}", ok.exceptionOrNull())
+                }
+                Thread.sleep(500)
+            }
+            println("$was: Listenhöhen ${listHeights()}")
             rule.waitForIdle()
             Thread.sleep(500)
             TestUtil.screenshot(bild)
@@ -111,7 +132,7 @@ class Runde18GrosseSchriftTest {
             val semantics = node.fetchSemanticsNode()
             // boundsInRoot ist auf den sichtbaren Teil beschnitten: Eine halb verdeckte Schaltfläche fällt damit auf.
             val seen = with(semantics.layoutInfo.density) { semantics.boundsInRoot.height.toDp().value }
-            assertTrue("$was: Hauptaktion nur $seen dp hoch sichtbar", seen >= 47.5f)
+            assertTrue("$was: Hauptaktion nur $seen dp hoch sichtbar. Listenhöhen: ${listHeights()}", seen >= 47.5f)
         }
     }
 
