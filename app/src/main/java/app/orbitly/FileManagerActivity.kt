@@ -68,6 +68,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -1317,166 +1318,168 @@ private fun FileManagerScreen(onClose: () -> Unit, folderRequest: String?, onFol
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (privateOn) {
-            FilePrivateBar(onLeave = { PrivateMode.leaveAndClean(context); syncPrivate() })
-        }
-        // Freier Speicher des Datenträgers des aktuellen Reiters (im Hintergrund gemessen)
-        val usage by produceState<String?>(null, path, local, reload) {
-            value = if (!local) null else withContext(Dispatchers.IO) {
-                runCatching {
-                    val roots = StorageRoots.volumes(context).map { it.path }
-                    val st = StatFs(StorageLogic.volumeFor(path, roots) ?: Environment.getExternalStorageDirectory().path)
-                    FileHomeLogic.freeText(
-                        Formatter.formatFileSize(context, st.availableBlocksLong * st.blockSizeLong),
-                        Formatter.formatFileSize(context, st.blockCountLong * st.blockSizeLong),
-                    )
-                }.getOrNull()
+        FmHeadArea(share = 0.25f) {
+            if (privateOn) {
+                FilePrivateBar(onLeave = { PrivateMode.leaveAndClean(context); syncPrivate() })
             }
-        }
-        val newTab: () -> Unit = {
-            tabs = tabs + tab
-            current = tabs.size - 1
-            selected = emptySet()
-        }
-        // Bei nur einem Reiter entfällt die Reiterleiste (der Ordner steht in der Pfadleiste), „+“ rückt nach oben.
-        // Auf der Startseite bleibt sie: Antippen führt zurück zum Ordner.
-        val showTabs = tabs.size > 1 || (homeOpen && local)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Dateien", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                usage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            // Freier Speicher des Datenträgers des aktuellen Reiters (im Hintergrund gemessen)
+            val usage by produceState<String?>(null, path, local, reload) {
+                value = if (!local) null else withContext(Dispatchers.IO) {
+                    runCatching {
+                        val roots = StorageRoots.volumes(context).map { it.path }
+                        val st = StatFs(StorageLogic.volumeFor(path, roots) ?: Environment.getExternalStorageDirectory().path)
+                        FileHomeLogic.freeText(
+                            Formatter.formatFileSize(context, st.availableBlocksLong * st.blockSizeLong),
+                            Formatter.formatFileSize(context, st.blockCountLong * st.blockSizeLong),
+                        )
+                    }.getOrNull()
+                }
             }
-            if (!showTabs) FmNewTabButton(newTab)
-            TextButton(onClick = onClose) { Text("Schließen") }
-        }
-
-        if (showTabs) FmTabBar(
-            tabs = tabs,
-            current = current,
-            onSelect = { current = it; selected = emptySet(); searchHit = null; closeHome() },
-            onClose = { i ->
-                val newCurrent = FileManagerStateLogic.currentAfterClose(current, i, tabs.size)
-                navHist = FileNavLogic.histories(navHist, i)
-                tabs = tabs.toMutableList().also { it.removeAt(i) }
-                current = newCurrent
+            val newTab: () -> Unit = {
+                tabs = tabs + tab
+                current = tabs.size - 1
                 selected = emptySet()
-            },
-            onNew = newTab,
-            volumes = volumes,
-        )
+            }
+            // Bei nur einem Reiter entfällt die Reiterleiste (der Ordner steht in der Pfadleiste), „+“ rückt nach oben.
+            // Auf der Startseite bleibt sie: Antippen führt zurück zum Ordner.
+            val showTabs = tabs.size > 1 || (homeOpen && local)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dateien", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                    usage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+                if (!showTabs) FmNewTabButton(newTab)
+                TextButton(onClick = onClose) { Text("Schließen") }
+            }
 
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(selected = local, onClick = { setShizuku(false) }, label = { Text("Lokal") })
-            FilterChip(selected = shizukuMode, onClick = { setShizuku(true) }, label = { Text("Shizuku") })
-            FilterChip(selected = netMode, onClick = { dialog = FileDialog.Net }, label = { Text("Netzwerk") })
-            Box {
-                OutlinedButton(onClick = { placesMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Orte") }
-                DropdownMenu(expanded = placesMenu, onDismissRequest = { placesMenu = false }) {
-                    if (local) {
-                        DropdownMenuItem(
-                            text = { Text("Startseite") },
-                            onClick = { placesMenu = false; selected = emptySet(); homeOpen = true },
-                        )
-                        HorizontalDivider()
-                    }
-                    places.forEach { root ->
-                        DropdownMenuItem(
-                            text = { Text(root.label) },
-                            onClick = { placesMenu = false; openRoot(root) },
-                        )
-                    }
-                    if (local) {
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Zuletzt geöffnet …") },
-                            onClick = { placesMenu = false; dialog = FileDialog.Recent },
-                        )
-                    }
-                    if (!netMode) {
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Pfad eingeben …") },
-                            onClick = { placesMenu = false; pathText = path; pathDialog = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (showHidden) "Versteckte Dateien ausblenden" else "Versteckte Dateien zeigen") },
-                            onClick = { placesMenu = false; FileSettings.toggleHidden(context) },
-                        )
-                        HorizontalDivider()
-                        val here = StorageLogic.normalize(path)
-                        val bookmarked = places.any { it.kind == RootKind.LESEZEICHEN && it.path == here }
-                        if (bookmarked) {
-                            val mark = places.first { it.kind == RootKind.LESEZEICHEN && it.path == here }
+            if (showTabs) FmTabBar(
+                tabs = tabs,
+                current = current,
+                onSelect = { current = it; selected = emptySet(); searchHit = null; closeHome() },
+                onClose = { i ->
+                    val newCurrent = FileManagerStateLogic.currentAfterClose(current, i, tabs.size)
+                    navHist = FileNavLogic.histories(navHist, i)
+                    tabs = tabs.toMutableList().also { it.removeAt(i) }
+                    current = newCurrent
+                    selected = emptySet()
+                },
+                onNew = newTab,
+                volumes = volumes,
+            )
+
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(selected = local, onClick = { setShizuku(false) }, label = { Text("Lokal") })
+                FilterChip(selected = shizukuMode, onClick = { setShizuku(true) }, label = { Text("Shizuku") })
+                FilterChip(selected = netMode, onClick = { dialog = FileDialog.Net }, label = { Text("Netzwerk") })
+                Box {
+                    OutlinedButton(onClick = { placesMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Orte") }
+                    DropdownMenu(expanded = placesMenu, onDismissRequest = { placesMenu = false }) {
+                        if (local) {
                             DropdownMenuItem(
-                                text = { Text("Lesezeichen umbenennen") },
-                                onClick = {
-                                    placesMenu = false
-                                    dialog = FileDialog.RenameBookmark(here, mark.label)
-                                },
+                                text = { Text("Startseite") },
+                                onClick = { placesMenu = false; selected = emptySet(); homeOpen = true },
+                            )
+                            HorizontalDivider()
+                        }
+                        places.forEach { root ->
+                            DropdownMenuItem(
+                                text = { Text(root.label) },
+                                onClick = { placesMenu = false; openRoot(root) },
+                            )
+                        }
+                        if (local) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Zuletzt geöffnet …") },
+                                onClick = { placesMenu = false; dialog = FileDialog.Recent },
+                            )
+                        }
+                        if (!netMode) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Pfad eingeben …") },
+                                onClick = { placesMenu = false; pathText = path; pathDialog = true },
                             )
                             DropdownMenuItem(
-                                text = { Text("Lesezeichen nach oben") },
-                                onClick = {
-                                    placesMenu = false
-                                    StorageRoots.saveBookmarks(
-                                        context,
-                                        FileManagerStateLogic.moveBookmark(StorageRoots.bookmarks(context), here, -1),
-                                    )
-                                },
+                                text = { Text(if (showHidden) "Versteckte Dateien ausblenden" else "Versteckte Dateien zeigen") },
+                                onClick = { placesMenu = false; FileSettings.toggleHidden(context) },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Lesezeichen nach unten") },
-                                onClick = {
-                                    placesMenu = false
-                                    StorageRoots.saveBookmarks(
-                                        context,
-                                        FileManagerStateLogic.moveBookmark(StorageRoots.bookmarks(context), here, 1),
-                                    )
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Lesezeichen entfernen") },
-                                onClick = {
-                                    placesMenu = false
-                                    StorageRoots.saveBookmarks(
-                                        context,
-                                        StorageLogic.removeBookmark(StorageRoots.bookmarks(context), here),
-                                    )
-                                },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("Aktuellen Ordner als Lesezeichen") },
-                                onClick = {
-                                    placesMenu = false
-                                    StorageRoots.saveBookmarks(
-                                        context,
-                                        StorageLogic.addBookmark(StorageRoots.bookmarks(context), here),
-                                    )
-                                    note("Lesezeichen gespeichert: ${File(here).name.ifEmpty { here }}")
-                                },
-                            )
+                            HorizontalDivider()
+                            val here = StorageLogic.normalize(path)
+                            val bookmarked = places.any { it.kind == RootKind.LESEZEICHEN && it.path == here }
+                            if (bookmarked) {
+                                val mark = places.first { it.kind == RootKind.LESEZEICHEN && it.path == here }
+                                DropdownMenuItem(
+                                    text = { Text("Lesezeichen umbenennen") },
+                                    onClick = {
+                                        placesMenu = false
+                                        dialog = FileDialog.RenameBookmark(here, mark.label)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Lesezeichen nach oben") },
+                                    onClick = {
+                                        placesMenu = false
+                                        StorageRoots.saveBookmarks(
+                                            context,
+                                            FileManagerStateLogic.moveBookmark(StorageRoots.bookmarks(context), here, -1),
+                                        )
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Lesezeichen nach unten") },
+                                    onClick = {
+                                        placesMenu = false
+                                        StorageRoots.saveBookmarks(
+                                            context,
+                                            FileManagerStateLogic.moveBookmark(StorageRoots.bookmarks(context), here, 1),
+                                        )
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Lesezeichen entfernen") },
+                                    onClick = {
+                                        placesMenu = false
+                                        StorageRoots.saveBookmarks(
+                                            context,
+                                            StorageLogic.removeBookmark(StorageRoots.bookmarks(context), here),
+                                        )
+                                    },
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text("Aktuellen Ordner als Lesezeichen") },
+                                    onClick = {
+                                        placesMenu = false
+                                        StorageRoots.saveBookmarks(
+                                            context,
+                                            StorageLogic.addBookmark(StorageRoots.bookmarks(context), here),
+                                        )
+                                        note("Lesezeichen gespeichert: ${File(here).name.ifEmpty { here }}")
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if (shizukuMode) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { navigate(ShizukuFiles.root) }) { Text("Speicher") }
-                OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/data") }) { Text("Android/data") }
-                OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/obb") }) { Text("Android/obb") }
+            if (shizukuMode) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { navigate(ShizukuFiles.root) }) { Text("Speicher") }
+                    OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/data") }) { Text("Android/data") }
+                    OutlinedButton(onClick = { navigate(ShizukuFiles.root + "/Android/obb") }) { Text("Android/obb") }
+                }
+                // Nur an der Wurzel: in Unterordnern zählt der Platz für die Liste
+                if (path == ShizukuFiles.root) Text(
+                    "Interne App-Daten (/data/data) kann Shizuku nicht öffnen, dafür wäre Root nötig.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            // Nur an der Wurzel: in Unterordnern zählt der Platz für die Liste
-            if (path == ShizukuFiles.root) Text(
-                "Interne App-Daten (/data/data) kann Shizuku nicht öffnen, dafür wäre Root nötig.",
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
 
         if (!allowed) {
@@ -1534,28 +1537,30 @@ private fun FileManagerScreen(onClose: () -> Unit, folderRequest: String?, onFol
         }
 
         val navH = navHist[current]
-        FileNavBar(
-            crumbs = FileNavLogic.crumbs(navRoot, path, if (local) StorageLogic.labelFor(navRoot, volumes) else "Speicher"),
-            currentPath = path,
-            onNavigate = { target -> target?.let { navigate(it) } },
-            canBack = local && navH?.canBack == true,
-            canForward = local && navH?.canForward == true,
-            onBack = { navStep(forward = false) },
-            onForward = { navStep(forward = true) },
-            onUp = FileManagerStateLogic.parent(navRoot, path)?.let { up -> val goUp: () -> Unit = { navigate(up) }; goUp },
-            allowTyping = !netMode,
-            showJumps = local,
-        )
+        FmHeadArea(share = 0.28f) {
+            FileNavBar(
+                crumbs = FileNavLogic.crumbs(navRoot, path, if (local) StorageLogic.labelFor(navRoot, volumes) else "Speicher"),
+                currentPath = path,
+                onNavigate = { target -> target?.let { navigate(it) } },
+                canBack = local && navH?.canBack == true,
+                canForward = local && navH?.canForward == true,
+                onBack = { navStep(forward = false) },
+                onForward = { navStep(forward = true) },
+                onUp = FileManagerStateLogic.parent(navRoot, path)?.let { up -> val goUp: () -> Unit = { navigate(up) }; goUp },
+                allowTyping = !netMode,
+                showJumps = local,
+            )
 
-        // Bleibt auch bei aktiver Auswahl: die Liste springt nicht unter dem Finger, und „Ähnlichkeit“ braucht eine gewählte Datei
-        FmSortBar(
-            sort = sort,
-            onSort = { requestSort(it) },
-            chain = chain,
-            onChain = { chainDialog = true },
-            grid = grid,
-            onGrid = { grid = it; FmPrefs.saveLastGrid(context, it); FileSettings.notifyChanged() },
-        )
+            // Bleibt auch bei aktiver Auswahl: die Liste springt nicht unter dem Finger, und „Ähnlichkeit“ braucht eine gewählte Datei
+            FmSortBar(
+                sort = sort,
+                onSort = { requestSort(it) },
+                chain = chain,
+                onChain = { chainDialog = true },
+                grid = grid,
+                onGrid = { grid = it; FmPrefs.saveLastGrid(context, it); FileSettings.notifyChanged() },
+            )
+        }
 
         val hiddenN = rawItems.hiddenCount()
         val nomedia = rawItems.hasNomedia()
@@ -2137,4 +2142,16 @@ private fun ArchiveContentsDialog(archive: File, onExtract: (Set<String>) -> Uni
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
     )
+}
+
+/**
+ * Teil des Kopfes über der Dateiliste. Bei großer Schrift oder niedrigem Fenster (quer) wird er in der Höhe begrenzt
+ * und scrollt für sich, sonst bliebe für die Liste weniger als eine Zeile übrig.
+ */
+@Composable
+private fun FmHeadArea(share: Float, content: @Composable () -> Unit) {
+    val cfg = LocalConfiguration.current
+    val tight = cfg.fontScale > 1.3f || cfg.screenHeightDp < 480
+    val limit = if (tight) Modifier.heightIn(max = (cfg.screenHeightDp * share).dp).verticalScroll(rememberScrollState()) else Modifier
+    Column(limit.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
 }

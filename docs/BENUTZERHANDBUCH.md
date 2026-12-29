@@ -119,6 +119,51 @@ Die Leiste oben hat **◀** zurück, **▶** vor, **▲** einen Ordner höher, *
 ### Bilder und PDF ansehen
 Zoom, Drehen, Bildinfo und Diashow für Bilder; Zoom und Seitensprung für PDF.
 
+### Gelöschte Dateien wiederherstellen
+
+Du findest die Funktion im Dateimanager auf der Startseite unter „Gelöschte Dateien wiederherstellen“.
+
+**Zuerst:** Benutze den Datenträger nicht weiter und speichere nichts darauf. Jede neue Datei kann gelöschte endgültig überschreiben.
+
+**Was wo geht**
+
+| Speicher | Möglichkeiten |
+|---|---|
+| USB-Stick, SD-Karte im USB-Kartenleser | Gute Chancen, solange nichts überschrieben wurde. Root ist nicht nötig. |
+| SD-Karte im Gerät | Meist nur mit Root. Orbitly probiert es aus und nennt sonst den Grund. Ohne Root: Karte in einen USB-Kartenleser stecken. |
+| Abbilddatei (.img, .dd, .bin) | Immer durchsuchbar. |
+| Interner Speicher | Nur Reste aus Papierkörben und Vorschaubilder. Android verschlüsselt jede Datei einzeln und wirft beim Löschen den Schlüssel weg. Daran ändern auch Root und Shizuku nichts. |
+
+**Reste auf diesem Gerät suchen**
+1. Erlaube „Zugriff auf alle Dateien“, falls Orbitly danach fragt.
+2. Wenn du magst, richte Shizuku ein. Dann schaut die Suche auch in die Ordner anderer Apps unter Android/data. Die Seite zeigt, ob
+   Shizuku fehlt, nicht läuft, noch nicht erlaubt oder bereit ist, und bietet den nächsten Schritt an. Ist es bereit, steht
+   „Mit Shizuku suchen“ auf an; du kannst es ausschalten. Ohne Shizuku geht die Suche auch.
+3. Tippe auf „Reste auf diesem Gerät suchen“.
+
+**USB-Stick, SD-Karte oder Abbild durchsuchen**
+1. Stecke den Datenträger an und tippe auf „USB-Stick oder SD-Karte durchsuchen“, oder wähle „Abbilddatei öffnen“.
+2. Bei USB: Wirf den Speicher in den Android-Einstellungen unter „Speicher“ aus, lass ihn eingesteckt und tippe auf
+   „Ist ausgeworfen, weiter“. Sonst können Daten verloren gehen, die Android gerade noch schreibt.
+3. Erlaube den Zugriff, wenn Android fragt.
+4. Wähle die Arten von Dateien und dann:
+   - **Schnell suchen** findet gelöschte Einträge, meist mit Namen und Ordner.
+   - **Gründlich suchen** liest zusätzlich den ganzen Datenträger und erkennt Dateien am Inhalt, dann ohne Namen. Bei großen
+     Datenträgern kann das Stunden dauern. Dabei erscheinen auch Dateien, die noch vorhanden sind.
+
+Die Suche läuft weiter, wenn du die Seite verlässt. Brichst du sie ab, bleiben die bisherigen Funde nutzbar.
+
+**Funde speichern**
+1. Filtere nach Art und Einschätzung und wähle einzelne oder alle angezeigten Funde aus.
+2. Tippe auf „Speichern“. Vorgabe ist Downloads/Orbitly-Wiederhergestellt mit Datum und Uhrzeit; „Anderer Ordner …“ ändert das Ziel.
+   Ein Ordner auf dem durchsuchten Datenträger wird abgelehnt.
+3. Der Bericht nennt gerettete, unvollständige und fehlgeschlagene Dateien. „Ordner öffnen“ zeigt sie.
+
+„Vermutlich vollständig“ ist eine Einschätzung, keine Garantie. Öffne die geretteten Dateien und prüfe sie, bevor du den
+Datenträger wieder benutzt.
+Vorhandene Dateien überschreibt Orbitly nie, und auf den durchsuchten Datenträger schreibt es nichts.
+Tippe am Ende auf „Suche schließen“. Andere Apps sehen einen USB-Speicher erst wieder, wenn du ihn abziehst und neu einsteckst.
+
 ## 12. Zwischenablage
 Der Verlauf sammelt kopierte Texte, solange der Button läuft. Antippen kopiert einen Eintrag erneut. **Anheften** schützt ihn vor „Alles löschen“ und dem automatischen Löschen.
 
@@ -183,10 +228,8 @@ Beide Knöpfe fragen vorher nach. Rückgängig geht es nicht.
 
 ## 16. Bekannte Grenzen
 - Auf einem echten Gerät ist nichts geprüft.
-- **Private Browser-Tabs** bleiben nach dem Privat-Modus offen, und ihre Adressen können in der gemerkten Sitzung stehen. Schließe sie vorher.
-- Beendest du den Privat-Modus im Dateimanager, werden die Cookies des privaten Browsers erst gelöscht, wenn du ihn über den privaten Bereich beendest.
 - Bis Android 12 kann die Übersicht der letzten Apps ein Vorschaubild privater Seiten zeigen.
-- „Öffnen mit“ für einen Ordner startet nur den Dateimanager, nicht den Ordner selbst.
+- **Wiederherstellung:** Zerstückelte Dateien lassen sich oft nicht heil zurückholen. Mit einem echten USB-Stick ist die Funktion noch nicht geprüft.
 - Der Bereich beim Ziehen lässt sich nur auf leerer Fläche beginnen, nicht über erkanntem Text oder Bild.
 - Der Browser erlaubt unverschlüsselte Seiten (http). Was du dort eingibst, kann mitgelesen werden.
 - Nicht vorhanden: SMB, SFTP, SSH, 7z/RAR, DTS-/AC3-Ton, Ton anderer Apps in Aufnahmen, Kapitel aus MKV/MP4.

@@ -1,7 +1,6 @@
 package app.orbitly
 
 import android.content.Context
-import android.os.Environment
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.junit.After
@@ -19,7 +18,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class RecLeftoversTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val root: File = Environment.getExternalStorageDirectory()
+    // Dieselbe Wurzel wie die App: Robolectric legt je Testklasse einen neuen Speicherordner an, die App merkt sich den ersten.
+    private val root: File = File(StorageRoots.volumes(context).first { it.kind == RootKind.INTERN }.path)
     private val secret get() = File(root, "R17Geheim").path
 
     private class Sink : RecSink {

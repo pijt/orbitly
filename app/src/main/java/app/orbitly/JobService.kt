@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -108,7 +109,15 @@ class JobService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Hält den Prozessor bei dunklem Bildschirm wach, solange Aufgaben laufen (z. B. stundenlange Suche auf einem Stick). */
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orbitly:aufgaben")
+            .apply { setReferenceCounted(false) }
+    }
+
     override fun onDestroy() {
+        runCatching { if (awake.isHeld) awake.release() }
         scope.cancel()
         super.onDestroy()
     }
@@ -128,6 +137,9 @@ class JobService : Service() {
         if (signature == lastSignature && now - lastRender < NOTIFY_INTERVAL_MS) return
         lastSignature = signature
         lastRender = now
+
+        // Mit Obergrenze: Sie verlängert sich bei jeder Aktualisierung und läuft ab, wenn nichts mehr vorangeht.
+        runCatching { if (active.isEmpty()) { if (awake.isHeld) awake.release() } else awake.acquire(WAKE_LIMIT_MS) }
 
         if (active.isEmpty()) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -204,6 +216,7 @@ class JobService : Service() {
         private const val FOREGROUND_ID = 4720
         private const val SUMMARY_REQUEST = 4719
         private const val NOTIFY_INTERVAL_MS = 500L
+        private const val WAKE_LIMIT_MS = 10 * 60_000L
 
         /** Benachrichtigungs-Nummern je Aufgabe; Bereiche überlappen sich nicht mit dem Dienst (4720). */
         internal fun jobNotificationId(id: Long): Int = 10_000 + (id % 20_000).toInt()

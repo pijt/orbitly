@@ -87,11 +87,13 @@ class Runde18GrosseSchriftTest {
         return false
     }
 
-    /** Sichtbare Höhe aller Listen in dp: Bleibt neben dem Kopf genug Platz? */
-    private fun listHeights(): String = runCatching {
+    private fun listHeightsDp(): List<Float> = runCatching {
         rule.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes()
-            .joinToString { n -> with(n.layoutInfo.density) { "${n.boundsInRoot.height.toDp().value.toInt()} dp" } }
-    }.getOrDefault("?")
+            .map { n -> with(n.layoutInfo.density) { n.boundsInRoot.height.toDp().value } }
+    }.getOrDefault(emptyList())
+
+    /** Sichtbare Höhe aller Listen in dp: Bleibt neben dem Kopf genug Platz? */
+    private fun listHeights(): String = listHeightsDp().joinToString { "${it.toInt()} dp" }
 
     private fun pruefe(cls: Class<out Activity>, was: String, aktion: SemanticsMatcher, bild: String) {
         ActivityScenario.launch<Activity>(Intent(ctx, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)).use { sc ->
@@ -110,6 +112,13 @@ class Runde18GrosseSchriftTest {
             // Die Liste kann beim Öffnen noch einmal neu laden; dann verschwindet die Zeile kurz und wird erneut gesucht.
             for (versuch in 1..5) {
                 reach(matcher)
+                // Zu niedrige Liste: performScrollTo fände nie ein Ende, deshalb vorher klar scheitern.
+                listHeightsDp().minOrNull()?.let {
+                    if (it < 96f) {
+                        TestUtil.screenshot(bild)
+                        throw AssertionError("$was: Für die Liste bleiben nur $it dp")
+                    }
+                }
                 val ok = runCatching {
                     if (exists(matcher and hasAnyAncestor(hasScrollAction()))) rule.onAllNodes(matcher).onFirst().performScrollTo()
                     rule.waitForIdle()

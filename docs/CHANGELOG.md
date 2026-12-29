@@ -2,6 +2,15 @@
 
 Hinweis: Nichts davon ist auf einem echten Gerät geprüft; CI = GitHub Actions (Emulator API 34).
 
+## Runde 17 und 18 (nach `integration/r17-*.md`, `r18-*.md`)
+- **Gelöschte Dateien wiederherstellen:** USB-Stick, SD-Karte und Abbild binär (FAT, exFAT und am Dateiinhalt), Reste im internen Speicher, zusätzlich über Shizuku. Liest nur, schreibt nie auf die Quelle.
+- **Datenverlust behoben:** Ersetzen über Shizuku, Abbruch beim Entpacken, gleichnamige Dateien und Downloads, Papierkorb ohne Löschdatum, FTP-Abbruch. Die Galerie nutzt den System-Papierkorb.
+- **Privat-Modus:** Browser-Tabs, Cookies, Downloads, schwebender Player, Spurwahl und Benachrichtigungen getrennt.
+- **Wiedergabe:** läuft nach „Zurück“ weiter, wenn eingeschaltet; flache Leiste im Querformat.
+- **Dateimanager:** Netzwerkdateien öffnen, Nachbardateien, Archive antippen, Suchtreffer markieren, nutzbar bei 200 % Schrift.
+- **Button:** Aktion läuft nach der Aufnahme-Erlaubnis weiter, „Verwerfen“, Zuschnitt mit Griffen, langer Screenshot mit Stopp.
+- **Fenster:** eigener Reiter je Fenster, Tastatur und Zurück für die App darunter.
+
 ## Runde 16 (geschrieben, nicht gebaut; nach `integration/r16-*.md`)
 Bedienbarkeit, keine neuen Funktionen. Paket 10:
 - **Privater Bereich:** sagt, was geschützt ist und was nicht; Muster werden erklärt, sehr weite Muster und Webseiten-Endungen fragen nach; „Vergessen“ und „Privaten Verlauf löschen“ nennen vorher, was gelöscht wird und was bleibt.

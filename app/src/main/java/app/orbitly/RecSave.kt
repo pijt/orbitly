@@ -196,6 +196,9 @@ class RecSaver(
             throw e
         } catch (e: IOException) {
             throw WriteFailed(e)
+        } catch (e: IllegalArgumentException) {
+            // Name, den das Zielsystem nicht darstellen kann: nur diese Datei scheitert, nicht das ganze Speichern.
+            throw WriteFailed(IOException(e))
         }
     }
 
