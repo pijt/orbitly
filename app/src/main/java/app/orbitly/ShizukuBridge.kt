@@ -77,6 +77,13 @@ object ShizukuBridge {
         ).apply { isAccessible = true }
     }
 
+    /** Startet einen Prozess für binäre Datenströme; der Aufrufer beendet ihn. Wirft bei fehlendem Shizuku. */
+    internal fun startProcess(command: Array<String>): Process = try {
+        newProcess.invoke(null, command, null, null) as Process
+    } catch (t: Throwable) {
+        throw java.io.IOException("Shizuku ist nicht erreichbar", t)
+    }
+
     /** Führt einen Befehl aus (blockierend, nicht auf dem Hauptthread). Gibt Exit-Code und Ausgabe zurück. */
     fun exec(command: Array<String>): Pair<Int, String> = run(command, EXEC_TIMEOUT_MS)
 

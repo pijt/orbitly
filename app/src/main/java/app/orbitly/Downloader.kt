@@ -7,7 +7,6 @@ import android.content.ContentValues
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.widget.Toast
@@ -39,14 +38,23 @@ object Downloader {
         return null
     }
 
-    /** Startet [spec] über die Job-Schicht und merkt ihn für „Wiederholen“. Gibt die Job-Nummer zurück. */
-    fun startJob(context: Context, spec: DownloadSpec): Long {
+    /**
+     * Startet [spec] über die Job-Schicht und merkt ihn für „Wiederholen“. Gibt die Job-Nummer zurück.
+     * [isPrivate]: Titel, Fortschritt und Ergebnis (und damit die Benachrichtigungen) nennen keinen Dateinamen.
+     */
+    fun startJob(context: Context, spec: DownloadSpec, isPrivate: Boolean = PrivateMode.active): Long {
         val app = context.applicationContext
+        val hls = HlsPlaylist.isHlsUrl(spec.url)
+        val work = if (hls) HlsJobs.download(spec) else DownloadJobs.download(spec)
         val id = Jobs.submit(
             context = app,
             kind = JobKind.DOWNLOAD,
-            title = if (HlsPlaylist.isHlsUrl(spec.url)) HlsJobs.title(spec) else DownloadJobs.title(spec),
-            work = if (HlsPlaylist.isHlsUrl(spec.url)) HlsJobs.download(spec) else DownloadJobs.download(spec),
+            title = when {
+                isPrivate -> DownloadPrivateLogic.TITLE
+                hls -> HlsJobs.title(spec)
+                else -> DownloadJobs.title(spec)
+            },
+            work = if (isPrivate) DownloadPrivateLogic.withoutNames(spec.fileName, work) else work,
             onDone = { info, outcome ->
                 val path = outcome?.payload as? String
                 if (path != null) {
@@ -67,9 +75,10 @@ object Downloader {
         val spec = DownloadRegistry.get(oldId) ?: return false
         val info = JobRunner.shared.info(oldId)
         if (info != null && !info.state.finished) return false
+        val isPrivate = PrivateMode.active || (info != null && DownloadPrivateLogic.isNeutral(info.title))
         JobRunner.shared.dismiss(oldId)
         DownloadRegistry.remove(oldId)
-        startJob(context, spec)
+        startJob(context, spec, isPrivate)
         return true
     }
 
@@ -80,18 +89,33 @@ object Downloader {
     fun retryDownload(context: Context, item: DownloadItem): Boolean {
         val url = validHttpUrl(item.url) ?: return false
         val ua = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
-        if (!enqueue(context, url, ua, null, null, nameOverride = item.title, skipAsk = true)) return false
+        // Privater Download: Der Titel ist neutral, der Dateiname steht nur im Zielpfad (oder in der Adresse).
+        val neutral = DownloadPrivateLogic.isNeutral(item.title)
+        val name = if (neutral) item.localPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() } else item.title
+        if (!enqueue(context, url, ua, null, null, nameOverride = name, skipAsk = true, isPrivate = PrivateMode.active || neutral)) return false
         runCatching { (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).remove(item.id) }
         return true
+    }
+
+    /** Private Downloads, die noch auf Name und Ordner warten ([DownloadTargetActivity]). */
+    private val privateRequests = java.util.concurrent.CopyOnWriteArraySet<Int>()
+
+    /** Beim Beenden des Privat-Modus: Wartende private Downloads verwerfen, sonst liefen sie als normale weiter. */
+    fun dropPrivateRequests(context: Context) {
+        val open = privateRequests.count { DownloadPending.take(it) != null }
+        privateRequests.clear()
+        if (open > 0) toast(context, "Ein noch nicht bestätigter Download wurde verworfen.")
     }
 
     /** Dateiname aus Adresse/Kopfzeile, bereinigt (für die Abfrage und den Download). */
     fun guessName(url: String, contentDisposition: String?, mimeType: String?): String =
         safeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType))
 
+    /** [isPrivate]: aus einem privaten Tab. Benachrichtigungen nennen dann keinen Dateinamen, und es gelten die privaten Cookies. */
     fun enqueue(
         context: Context, url: String, userAgent: String?, contentDisposition: String?, mimeType: String?,
         referer: String? = null, dir: String? = null, nameOverride: String? = null, skipAsk: Boolean = false,
+        isPrivate: Boolean = PrivateMode.active,
     ): Boolean {
         val uri = Uri.parse(url)
         val scheme = uri.scheme
@@ -105,6 +129,7 @@ object Downloader {
                 DownloadPending.Request(url, userAgent, contentDisposition, mimeType, referer, null,
                     guessName(url, contentDisposition, mimeType)),
             )
+            if (isPrivate) privateRequests.add(id)
             return try {
                 DownloadTargetActivity.start(context, id)
                 true
@@ -126,17 +151,17 @@ object Downloader {
                 val spec = DownloadSpec(
                     url = url, destDir = custom, fileName = baseName,
                     userAgent = userAgent?.takeIf { it.isNotBlank() },
-                    cookie = CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() },
+                    cookie = PrivateBrowser.cookieFor(url, isPrivate)?.takeIf { it.isNotBlank() },
                     referer = referer?.takeIf { it.startsWith("http://") || it.startsWith("https://") },
                 )
-                startJob(context, spec)
+                startJob(context, spec, isPrivate)
                 Toast.makeText(context, "Download gestartet: $baseName", Toast.LENGTH_SHORT).show()
                 return true
             }
             val name = baseName
             val request = DownloadManager.Request(uri)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setTitle(name)
+                .setTitle(if (isPrivate) DownloadPrivateLogic.TITLE else name)
             if (!mimeType.isNullOrBlank()) request.setMimeType(mimeType)
             if (custom != null) {
                 request.setDestinationUri(Uri.fromFile(java.io.File(custom.absolutePath, name)))
@@ -154,7 +179,7 @@ object Downloader {
             if (!referer.isNullOrBlank() && (referer.startsWith("http://") || referer.startsWith("https://"))) {
                 request.addRequestHeader("Referer", referer)
             }
-            val cookie = CookieManager.getInstance().getCookie(url)
+            val cookie = PrivateBrowser.cookieFor(url, isPrivate)
             if (!cookie.isNullOrBlank()) request.addRequestHeader("Cookie", cookie)
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(request)

@@ -90,6 +90,7 @@ fun RecordingSettingsPanel() {
         }
         OutlinedButton(
             onClick = { BurstScreenshot.cancel() },
+            enabled = BurstScreenshot.isRunning,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Serie abbrechen")

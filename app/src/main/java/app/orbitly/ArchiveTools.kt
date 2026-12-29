@@ -6,6 +6,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.CRC32
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -52,7 +53,11 @@ internal class ExtractSession(private val opts: ExtractOptions) {
     var bytes = 0L
         private set
     private var entries = 0
-    private val createdFiles = ArrayList<File>()
+
+    /** Eine angelegte Datei; [backup] = beiseitegelegte vorherige Fassung, null = vorher gab es keine. */
+    private class Written(val file: File, val backup: File?)
+
+    private val written = ArrayList<Written>()
     private val createdDirs = ArrayList<File>()
 
     fun tooManyEntries(): Nothing =
@@ -77,6 +82,7 @@ internal class ExtractSession(private val opts: ExtractOptions) {
     }
 
     fun mkdirs(dir: File) {
+        if (dir.exists() && !dir.isDirectory) throw ArchiveException("Der Ordner „${dir.name}“ konnte nicht angelegt werden, weil es dort schon eine Datei mit diesem Namen gibt.")
         val missing = ArrayList<File>()
         var d: File? = dir
         while (d != null && !d.exists()) { missing.add(d); d = d.parentFile }
@@ -85,34 +91,58 @@ internal class ExtractSession(private val opts: ExtractOptions) {
         createdDirs.addAll(missing.reversed())
     }
 
-    /** Schreibt in eine .part-Datei und benennt erst nach Erfolg um. Gibt null zurück, wenn übersprungen. */
+    /**
+     * Schreibt in eine Zwischendatei und benennt erst nach Erfolg um. Gibt null zurück, wenn übersprungen.
+     * Eine ersetzte Datei wird nur beiseitegelegt, bis der ganze Vorgang gelungen ist ([commit]).
+     */
     fun writeFile(target: File, copy: (OutputStream) -> Unit): File? {
         var t = target
+        var replace = false
         if (t.exists()) {
             if (t.isDirectory) throw ArchiveException("Ziel ist ein Ordner, die Datei „${t.name}“ kann nicht angelegt werden.")
             when (opts.onConflict(t)) {
                 ConflictAction.SKIP -> return null
-                ConflictAction.REPLACE -> {}
+                ConflictAction.REPLACE -> replace = true
                 ConflictAction.RENAME -> t = ArchiveTools.uniqueName(t)
             }
         }
         t.parentFile?.let { mkdirs(it) }
-        val tmp = File(t.parentFile, t.name + ".part")
+        val tmp = FopSide.file(t, FopSide.PART)
         try {
             tmp.outputStream().buffered().use(copy)
-            if (t.exists() && !t.delete()) throw ArchiveException("Die vorhandene Datei „${t.name}“ lässt sich nicht ersetzen.")
-            if (!tmp.renameTo(t)) throw ArchiveException("Die Datei „${t.name}“ konnte nicht angelegt werden.")
-            createdFiles.add(t)
+            if (!replace && lexists(t)) t = ArchiveTools.uniqueName(t) // inzwischen belegt: nicht ungefragt ersetzen
+            val backup = if (replace && lexists(t)) FopSide.file(t, FopSide.OLD) else null
+            if (backup != null && !t.renameTo(backup)) throw ArchiveException("Die vorhandene Datei „${t.name}“ lässt sich nicht ersetzen.")
+            if (!tmp.renameTo(t)) {
+                if (backup != null && !backup.renameTo(t)) throw ArchiveException(leftText(listOf(backup)))
+                throw ArchiveException("Die Datei „${t.name}“ konnte nicht angelegt werden.")
+            }
+            written.add(Written(t, backup))
         } finally {
             if (tmp.exists()) tmp.delete()
         }
         return t
     }
 
-    /** Entfernt alles, was dieser Vorgang neu angelegt hat (ersetzte Dateien bleiben ersetzt). */
-    fun rollback() {
-        createdFiles.asReversed().forEach { it.delete() }
+    /** Alles gelungen: die beiseitegelegten Fassungen ersetzter Dateien werden nicht mehr gebraucht. */
+    fun commit() {
+        written.forEach { it.backup?.delete() }
+        written.clear()
+    }
+
+    private fun leftText(files: List<File>) =
+        "Entpacken fehlgeschlagen. Vorherige Dateien liegen noch unter diesem Namen im selben Ordner: " + files.joinToString(", ") { "„${it.name}“" }
+
+    /** Macht den Vorgang rückgängig: Neues weg, Ersetztes wieder an seinen Platz. Liefert den Fehler zum Weiterwerfen. */
+    fun fail(t: Throwable, archiveName: String): Throwable {
+        val left = ArrayList<File>()
+        for (w in written.asReversed()) {
+            if (w.backup == null) w.file.delete()
+            else if (!w.backup.renameTo(w.file)) left.add(w.backup) // Umbenennen ersetzt die neue Fassung
+        }
+        written.clear()
         createdDirs.asReversed().forEach { it.delete() } // nur leere Ordner
+        return if (left.isEmpty()) ArchiveErrors.wrap(t, archiveName) else ArchiveException(leftText(left)).also { it.initCause(t) }
     }
 }
 
@@ -196,7 +226,7 @@ object ArchiveTools {
         isCancelled: () -> Boolean = { false },
     ) {
         val targetAbs = target.absoluteFile
-        val tmp = File(targetAbs.parentFile, targetAbs.name + ".part")
+        val tmp = FopSide.file(targetAbs, FopSide.PART)
         try {
             val skip = setOf(targetAbs.canonicalFile, tmp.canonicalFile)
             val files = ArrayList<Pair<File, String>>() // Datei, Eintragsname
@@ -233,7 +263,7 @@ object ArchiveTools {
                     }
                 }
             }
-            if (targetAbs.exists() && !targetAbs.delete()) throw ArchiveException("Die vorhandene Datei „${targetAbs.name}“ lässt sich nicht ersetzen.")
+            // Umbenennen ersetzt eine vorhandene ZIP-Datei in einem Schritt; scheitert es, bleibt sie erhalten.
             if (!tmp.renameTo(targetAbs)) throw ArchiveException("Die ZIP-Datei „${targetAbs.name}“ konnte nicht angelegt werden.")
             progress?.invoke(done, total, "")
         } catch (t: Throwable) {
@@ -245,9 +275,12 @@ object ArchiveTools {
 
     private fun collect(f: File, name: String, skip: Set<File>, out: MutableList<Pair<File, String>>) {
         if (f.canonicalFile in skip) return
+        if (!lexists(f)) throw ArchiveException("„${f.name}“ wurde nicht gefunden. Es wurde kein Archiv angelegt.")
         if (f.isDirectory) {
             out.add(f to name)
-            f.listFiles()?.sortedBy { it.name }?.forEach { collect(it, "$name/${it.name}", skip, out) }
+            // Nicht still auslassen: Sonst fehlt im Archiv etwas, und das Original wird vielleicht gelöscht.
+            val kids = f.listFiles() ?: throw ArchiveException("Der Ordner „${f.name}“ ist nicht lesbar. Es wurde kein Archiv angelegt.")
+            kids.sortedBy { it.name }.forEach { collect(it, "$name/${it.name}", skip, out) }
         } else if (f.isFile) {
             out.add(f to name)
         }
@@ -321,25 +354,29 @@ object ArchiveTools {
                         result.add(target)
                     } else {
                         val written = s.writeFile(target) { os ->
+                            val crc = CRC32()
                             zf.getInputStream(e).use { ins ->
                                 while (true) {
                                     val n = ins.read(buf)
                                     if (n < 0) break
                                     os.write(buf, 0, n)
+                                    crc.update(buf, 0, n)
                                     s.addBytes(n)
                                     progress?.invoke(s.bytes, total, e.name)
                                 }
                             }
+                            // ZipFile prüft den Inhalt nicht selbst; Beschädigtes darf nichts Gutes ersetzen.
+                            if (e.crc != -1L && e.crc != crc.value) throw ArchiveException("Das Archiv ist beschädigt (Datei „${e.name}“).")
                         }
                         if (written != null) result.add(written)
                     }
                 }
                 progress?.invoke(s.bytes, total, "")
             }
+            s.commit()
             return result
         } catch (t: Throwable) {
-            s.rollback()
-            throw ArchiveErrors.wrap(t, zip.name)
+            throw s.fail(t, zip.name)
         }
     }
 
@@ -383,10 +420,10 @@ object ArchiveTools {
                 }
             }
             progress?.invoke(s.bytes, total, "")
+            s.commit()
             return result
         } catch (t: Throwable) {
-            s.rollback()
-            throw ArchiveErrors.wrap(t, tar.name)
+            throw s.fail(t, tar.name)
         }
     }
 
@@ -417,10 +454,10 @@ object ArchiveTools {
                 }
             }
             progress?.invoke(total, total, "")
+            s.commit()
             return written ?: target
         } catch (t: Throwable) {
-            s.rollback()
-            throw ArchiveErrors.wrap(t, gz.name)
+            throw s.fail(t, gz.name)
         }
     }
 
@@ -511,6 +548,7 @@ object ArchiveTools {
                 if (block.all { it == 0.toByte() }) return null
                 val type = (block[156].toInt() and 0xff).toChar()
                 var size = parseNum(block, 124, 12)
+                if (size < 0) throw ArchiveException("Das Archiv ist beschädigt.")
                 when (type) {
                     'L' -> {
                         longName = readString(size)
@@ -537,6 +575,7 @@ object ArchiveTools {
                 longName?.let { name = it }
                 paxPath?.let { name = it }
                 paxSize?.let { size = it }
+                if (size < 0) throw ArchiveException("Das Archiv ist beschädigt.")
                 val e = TarEntry(name, size, type, parseNum(block, 136, 12) * 1000)
                 remaining = size
                 padding = padFor(size)

@@ -41,14 +41,16 @@ class PickerE2ETest {
 
         ctx.startForegroundService(Intent(ctx, OverlayService::class.java))
         TestUtil.eventually(15_000, "Overlay-Dienst läuft") { OverlayBus.running }
-        val before = TestUtil.windowMentions()
+        // Nach dem Fensternamen suchen, nicht Nennungen der App zählen: Verschwindet gleichzeitig ein altes
+        // Fenster der App, bliebe die Zahl sonst gleich, obwohl der Picker offen ist.
+        fun pickerShown() = TextPickerOverlay.WINDOW_TITLE in TestUtil.shell("dumpsys window windows")
         TestUtil.instrumentation.runOnMainSync { OverlayService.instance!!.perform(GestureAction.TEXT_PICKER) }
-        runCatching { TestUtil.eventually(30_000, "Picker-Fenster erscheint") { TestUtil.windowMentions() > before } }.onFailure {
+        runCatching { TestUtil.eventually(30_000, "Picker-Fenster erscheint") { pickerShown() } }.onFailure {
             TestUtil.screenshot("12_text_picker_fehlt")
             var now = emptyList<PickBox>()
             TestUtil.instrumentation.runOnMainSync { now = FloatAccessibilityService.instance?.readScreenText().orEmpty() }
             val windows = TestUtil.shell("dumpsys window windows").lines().filter { l -> "Window #" in l }.joinToString(" | ") { l -> l.trim() }
-            throw AssertionError("${it.message}: vorher=$before jetzt=${TestUtil.windowMentions()} Texte=${boxes.size}/${now.size} Fenster=$windows")
+            throw AssertionError("${it.message}: Aufnahme gefragt=${ScreenPickResume.hasPending} Texte=${boxes.size}/${now.size} Fenster=$windows")
         }
         Thread.sleep(800)
         TestUtil.screenshot("12_text_picker")
@@ -66,5 +68,11 @@ class PickerE2ETest {
         Thread.sleep(1000)
         assertTrue("Dienst ist abgestürzt", OverlayBus.running)
         TestUtil.screenshot("13_picker_ohne_bedienungshilfe")
+        // Offenen Erlaubnisdialog ablehnen: Danach darf nichts vorgemerkt bleiben.
+        TestUtil.eventually(20_000, "Vormerkung nach dem Ablehnen verworfen") {
+            if (ScreenPickResume.hasPending) TestUtil.shell("input keyevent KEYCODE_BACK")
+            Thread.sleep(500)
+            !ScreenPickResume.hasPending
+        }
     }
 }

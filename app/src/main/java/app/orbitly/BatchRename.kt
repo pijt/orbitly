@@ -130,35 +130,71 @@ object BatchRename {
     }
 
     /**
-     * Führt die Umbenennung aus. Nur Einträge mit [RenamePreview.changed] ohne Problem;
-     * zuerst auf temporäre Namen, damit Tausch/Ketten (a→b, b→c) funktionieren.
-     * Gibt die Anzahl umbenannter Dateien zurück; bei Fehler Exception. Bereits Umbenanntes wird
-     * dann wieder zurückgesetzt (best effort), nichts wird überschrieben.
+     * Führt die Umbenennung aus. Nur Einträge mit [RenamePreview.changed] ohne Problem. Ketten (a→b, b→c) laufen
+     * von hinten; nur bei einem Tausch bekommt eine Datei kurz einen Zwischennamen. So bleibt auch nach einem Absturz
+     * jede Datei erkennbar. Gibt die Anzahl umbenannter Dateien zurück; bei Fehler Exception. Bereits Umbenanntes
+     * wird dann zurückgesetzt, nichts wird überschrieben.
      */
     fun apply(dir: File, previews: List<RenamePreview>): Int = execute(dir, previews).first
 
     /**
      * Wie [apply], liefert aber die Rückgängig-Einträge für [FileOps.undo] (in Ausführungsreihenfolge,
-     * enthält auch die Zwischenschritte über temporäre Namen; [FileOps.undo] arbeitet sie rückwärts ab).
+     * enthält auch Zwischenschritte; [FileOps.undo] arbeitet sie rückwärts ab).
      */
     fun applyWithUndo(dir: File, previews: List<RenamePreview>): List<UndoEntry> = execute(dir, previews).second
 
+    private class Item(val old: String, val new: String) {
+        var source = old
+        var onPath = false
+    }
+
     private fun execute(dir: File, previews: List<RenamePreview>): Pair<Int, List<UndoEntry>> {
-        val todo = previews.filter { it.changed && it.problem == null }
+        val todo = previews.filter { it.changed && it.problem == null }.map { Item(it.oldName, it.newName) }
         if (todo.isEmpty()) return 0 to emptyList()
-        val temps = todo.mapIndexed { i, p -> p to File(dir, ".tmp_rename_${System.nanoTime()}_$i") }
         val done = mutableListOf<UndoEntry>()
         fun step(from: File, to: File) {
-            if (lexists(to)) throw java.io.IOException("Ziel existiert schon: ${to.name}")
-            if (!from.renameTo(to)) throw java.io.IOException("Umbenennen fehlgeschlagen: ${from.name}")
+            if (lexists(to)) throw java.io.IOException("Den Namen „${to.name}“ gibt es schon.")
+            if (!from.renameTo(to)) throw java.io.IOException("„${from.name}“ ließ sich nicht umbenennen.")
             done += UndoEntry(from = from.absolutePath, to = to.absolutePath)
         }
+        // Wer belegt noch welchen Namen? Klein geschrieben, weil viele Speicher Groß- und Kleinschreibung nicht unterscheiden.
+        val exact = todo.associateByTo(HashMap()) { it.old }
+        val folded = todo.associateByTo(HashMap()) { it.old.lowercase(Locale.ROOT) }
+        fun blocker(name: String): Item? =
+            if (!lexists(File(dir, name))) null else exact[name] ?: folded[name.lowercase(Locale.ROOT)]
         try {
-            for ((p, tmp) in temps) step(File(dir, p.oldName), tmp)
-            for ((p, tmp) in temps) step(tmp, File(dir, p.newName))
+            for (first in todo) {
+                if (exact[first.old] !== first) continue
+                val path = ArrayList<Item>()
+                var cur = first
+                while (true) {
+                    path += cur
+                    cur.onPath = true
+                    val next = blocker(cur.new) ?: break
+                    if (next.onPath) {
+                        val tmp = FopSide.file(File(dir, next.old), ".umbenennen")
+                        step(File(dir, next.source), tmp)
+                        next.source = tmp.name
+                        break
+                    }
+                    cur = next
+                }
+                for (item in path.asReversed()) {
+                    step(File(dir, item.source), File(dir, item.new))
+                    item.onPath = false
+                    exact.remove(item.old)
+                    folded.remove(item.old.lowercase(Locale.ROOT), item)
+                }
+            }
         } catch (e: Exception) {
-            for (u in done.asReversed()) File(u.to).renameTo(File(u.from))
-            throw e
+            val stuck = done.asReversed().filterNot { u ->
+                val back = File(u.from)
+                !lexists(back) && File(u.to).renameTo(back)
+            }
+            if (stuck.isEmpty()) throw e
+            throw java.io.IOException(
+                "${e.message} Nicht zurückgesetzt: " + stuck.joinToString(", ") { "„${File(it.from).name}“ heißt jetzt „${File(it.to).name}“" },
+            )
         }
         return todo.size to done
     }

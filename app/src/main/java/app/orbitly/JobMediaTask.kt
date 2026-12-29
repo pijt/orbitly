@@ -17,6 +17,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -135,7 +136,8 @@ class MediaQueue internal constructor(private val appContext: Context, private v
         val id = MediaJobs.submit(appContext, spec) { info, out ->
             val r = out?.payload as? MediaExportResult
             val item = when {
-                out == null -> QueueItem(spec.sourceName, JobState.CANCELLED, "Abgebrochen")
+                info.state == JobState.CANCELLED -> QueueItem(spec.sourceName, JobState.CANCELLED, "Abgebrochen")
+                out == null -> QueueItem(spec.sourceName, JobState.FAILED, info.message)
                 out.failed || r == null -> QueueItem(spec.sourceName, JobState.FAILED, out.message)
                 else -> QueueItem(spec.sourceName, JobState.DONE, out.message, r)
             }
@@ -218,6 +220,10 @@ object MediaJobs {
             )
         } catch (e: ExportException) {
             JobOutcome.failed(JobErrorText.media(e.errorCode))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            JobOutcome.failed(JobErrorText.conversion(e))
         } finally {
             outFile.delete()
             activeExports -= outFile.name

@@ -73,6 +73,10 @@ object RegionSelectLogic {
     fun hasMoved(startX: Float, startY: Float, x: Float, y: Float, thresholdPx: Float): Boolean =
         abs(x - startX) >= thresholdPx || abs(y - startY) >= thresholdPx
 
+    /** Ankündigung in der Aktionsleiste, dass ohne Auswahl nach [timeoutMs] gespeichert wird. */
+    fun autoSaveText(timeoutMs: Long): String =
+        "Ohne Auswahl wird nach ${(timeoutMs + 999) / 1000} s automatisch gespeichert."
+
     /** Lage eines Bildes in einer Ansicht: linke obere Ecke und Maßstab (Bildpixel → Ansicht). */
     data class Fit(val left: Float, val top: Float, val scale: Float)
 

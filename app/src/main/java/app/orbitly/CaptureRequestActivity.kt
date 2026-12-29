@@ -19,6 +19,9 @@ class CaptureRequestActivity : ComponentActivity() {
     companion object {
         /** Mit diesem Extra fragt die Activity nur nach der Mikrofon-Erlaubnis (für Ton in der Aufnahme). */
         const val EXTRA_ASK_MIC = "ask_mic"
+
+        /** Kennung der vorgemerkten Aktion, die nach dem Erlauben von selbst weiterläuft ([ScreenPickResume]). */
+        const val EXTRA_RESUME_ID = "resume_id"
     }
 
     private val micLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -34,15 +37,20 @@ class CaptureRequestActivity : ComponentActivity() {
                 .putExtra(CaptureService.EXTRA_RESULT_CODE, result.resultCode)
                 .putExtra(CaptureService.EXTRA_DATA, data)
             ContextCompat.startForegroundService(this, intent)
+            ScreenPickResume.granted(this, resumeId())
         } else {
+            val dropped = ScreenPickResume.denied(resumeId())
             Toast.makeText(
                 this,
-                "Ohne diese Erlaubnis sind keine Screenshots und Bildschirmaufnahmen möglich.",
+                (if (dropped) "Nicht erlaubt, die gewünschte Aktion wurde verworfen. " else "") +
+                    "Ohne diese Erlaubnis sind keine Screenshots und Bildschirmaufnahmen möglich.",
                 Toast.LENGTH_LONG,
             ).show()
         }
         finish()
     }
+
+    private fun resumeId(): Long = intent.getLongExtra(EXTRA_RESUME_ID, 0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +59,7 @@ class CaptureRequestActivity : ComponentActivity() {
             return
         }
         if (CaptureService.instance != null) {
+            ScreenPickResume.granted(this, resumeId())
             finish()
             return
         }

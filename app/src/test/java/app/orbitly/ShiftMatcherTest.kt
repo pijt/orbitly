@@ -43,6 +43,39 @@ class ShiftMatcherTest {
     }
 
     @Test
+    fun passendeBilderSindSicher() {
+        val (a, strip) = frames(90)
+        assertEquals(ShiftMatcher.Match(90, certain = true), ShiftMatcher.match(a, strip, w, bandH, nominal = 120))
+    }
+
+    @Test
+    fun unpassendeBilderSindUnsicher() {
+        val a = IntArray(w * bandH) { Color.BLACK }
+        val strip = IntArray(w * ShiftMatcher.STRIP_H) { Color.WHITE }
+        assertEquals(ShiftMatcher.Match(120, certain = false), ShiftMatcher.match(a, strip, w, bandH, nominal = 120))
+    }
+
+    @Test
+    fun leererStreifenIstUnsicher() {
+        // Weiß auf Weiß passt überall: Der Wischweg ist dann nur geraten.
+        val a = IntArray(w * bandH) { Color.WHITE }
+        val strip = IntArray(w * ShiftMatcher.STRIP_H) { Color.WHITE }
+        assertEquals(ShiftMatcher.Match(120, certain = false), ShiftMatcher.match(a, strip, w, bandH, nominal = 120))
+    }
+
+    @Test
+    fun andererStreifenFindetDenVersatz() {
+        val a = IntArray(w * bandH) { rowColor(it / w) }
+        for (stripTop in ShiftMatcher.stripTops(bandH)) {
+            val strip = IntArray(w * ShiftMatcher.STRIP_H) { rowColor(stripTop + it / w + 90) }
+            assertEquals(
+                ShiftMatcher.Match(90, certain = true),
+                ShiftMatcher.match(a, strip, w, bandH, nominal = 120, stripTop = stripTop),
+            )
+        }
+    }
+
+    @Test
     fun zuKleinesBandGibtWischweg() {
         assertEquals(5, ShiftMatcher.find(IntArray(0), IntArray(0), w, 40, nominal = 5))
     }

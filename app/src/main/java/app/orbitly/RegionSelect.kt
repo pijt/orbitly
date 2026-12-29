@@ -8,11 +8,13 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -113,6 +115,8 @@ object RegionSelect {
 
     /** Dienst endet: offenen Ausschnitt sichern, alle Fenster weg. */
     fun shutdown() {
+        // Eine Aktion, die noch auf die Aufnahme-Erlaubnis wartet, gehört zu diesem Dienst.
+        ScreenPickResume.clear()
         finishPending()
         cancel()
     }
@@ -159,7 +163,10 @@ object RegionSelect {
     // --- Aufnahme ---
 
     private fun capture(svc: OverlayService, box: RegionSelectLogic.Box) {
-        val capture = svc.captureOrExplain()
+        // Fehlt nur die Erlaubnis: Bereich merken und danach ohne zweite Geste aufnehmen.
+        val capture = svc.captureOrExplain(boundsMatter = true) {
+            captureRect(svc, box.left, box.top, box.right, box.bottom)
+        }
         if (capture == null) {
             cancel()
             return
@@ -171,7 +178,7 @@ object RegionSelect {
         svc.setHiddenForCapture(true)
         handler.postDelayed({
             if (gen != generation) return@postDelayed
-            val full = capture.grab()
+            val full = runCatching { capture.grab() }.getOrNull()
             capturing = false
             svc.setHiddenForCapture(false)
             if (full == null) {
@@ -227,6 +234,13 @@ object RegionSelect {
         handler.postDelayed(task, postBarTimeoutMs(svc))
     }
 
+    /** Die Leiste wird gerade berührt (z. B. gescrollt): Frist neu beginnen, nicht unter dem Finger speichern. */
+    private fun restartAutoSave(context: Context) {
+        val task = autoSave ?: return
+        handler.removeCallbacks(task)
+        handler.postDelayed(task, postBarTimeoutMs(context))
+    }
+
     /** Speichert im Hintergrund; [part] wird danach freigegeben. */
     private fun saveAndToast(svc: Context, part: Bitmap) {
         ScreenshotStore.saveAsync(svc, part, recycle = true) { uri ->
@@ -262,21 +276,26 @@ object RegionSelect {
         val density = svc.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
-        val bar = LinearLayout(svc).apply {
+        val content = LinearLayout(svc).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(220, 0, 0, 0))
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        bar.addView(
+        // Passt bei großer Schrift oder im Querformat nicht alles hin, scrollt die Leiste.
+        val bar = RegionSelectBar(svc) { restartAutoSave(svc) }.apply {
+            setBackgroundColor(Color.argb(220, 0, 0, 0))
+            isScrollbarFadingEnabled = false
+            addView(content)
+        }
+        content.addView(
             TextView(svc).apply {
-                text = "Ohne Auswahl wird der Bereich gleich gespeichert."
+                text = RegionSelectLogic.autoSaveText(postBarTimeoutMs(svc))
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 setPadding(dp(4), dp(4), dp(4), dp(4))
             },
         )
         val buttons = ScreenPickFlowLayout(svc, dp(4))
-        bar.addView(buttons)
+        content.addView(buttons)
         fun add(label: String, onClick: () -> Unit) {
             buttons.addView(
                 Button(svc).apply {
@@ -321,6 +340,11 @@ object RegionSelect {
         add("Text erkennen") {
             cancel()
             recognizeText(svc, manager, part)
+        }
+        add("Verwerfen") {
+            cancel()
+            part.recycle()
+            Toast.makeText(svc, "Verworfen, nichts gespeichert", Toast.LENGTH_SHORT).show()
         }
 
         val params = WindowManager.LayoutParams(
@@ -409,5 +433,13 @@ object RegionSelect {
                 OcrEngine.release()
             },
         )
+    }
+}
+
+/** Aktionsleiste, die bei Platzmangel scrollt und jede Berührung meldet. */
+private class RegionSelectBar(context: Context, private val onTouched: () -> Unit) : ScrollView(context) {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        onTouched()
+        return super.dispatchTouchEvent(ev)
     }
 }

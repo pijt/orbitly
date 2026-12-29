@@ -124,7 +124,7 @@ Der Verlauf sammelt kopierte Texte, solange der Button läuft. Antippen kopiert 
 
 - **Suchen und filtern:** Alle, Angeheftet, Heute, 7 Tage. Bei mehreren Suchwörtern müssen alle vorkommen.
 - **Löschen** und **Alles löschen** fragen vorher nach. „Alles löschen“ trifft auch Einträge, die Suche oder Filter gerade nicht zeigen. Angeheftete bleiben.
-- **Optionen zeigen:** Aufbewahrung (aus), Hintergrund-Erkennung über Shizuku (aus) und Apps ausnehmen. Würde eine kürzere Aufbewahrung sofort etwas löschen, wirst du gefragt.
+- **Optionen:** Aufbewahrung (aus), Hintergrund-Erkennung über Shizuku (aus) und Apps ausnehmen. Würde eine kürzere Aufbewahrung sofort etwas löschen, wirst du gefragt.
 - Texte, die eine App als vertraulich kennzeichnet (etwa ein Passwortmanager), werden nicht gespeichert.
 
 Android lässt Apps im Hintergrund die Zwischenablage nicht lesen. Fehlt etwas, tippe auf **Jetzt übernehmen**.
@@ -179,7 +179,7 @@ Beide Knöpfe fragen vorher nach. Rückgängig geht es nicht.
 ## 15. Aussehen und Sicherung
 **Aussehen:** System, Hell oder Dunkel; Akzentfarbe Blau, Grün, Orange oder Violett.
 
-**Sicherung:** **Sichern** schreibt alle Einstellungen in eine Datei, **Wiederherstellen** liest sie ein und überschreibt die jetzigen. Starte Orbitly danach neu. Passwörter für Netzwerk-Verbindungen musst du neu eingeben. **Achtung:** Die Datei ist lesbar und kann auch private Ordner, Regeln und Verläufe enthalten. Bewahre sie entsprechend auf.
+**Sicherung:** **Sichern** schreibt alle Einstellungen in eine Datei, **Wiederherstellen** liest sie ein und überschreibt die jetzigen. Die Werte gelten sofort, offene Fenster übernehmen manches erst beim nächsten Öffnen. Passwörter für Netzwerk-Verbindungen musst du neu eingeben. **Achtung:** Die Datei ist lesbar und kann auch private Ordner, Regeln und Verläufe enthalten. Bewahre sie entsprechend auf.
 
 ## 16. Bekannte Grenzen
 - Auf einem echten Gerät ist nichts geprüft.

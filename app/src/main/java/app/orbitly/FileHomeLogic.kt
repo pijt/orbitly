@@ -24,6 +24,11 @@ data class FmHomeRecent(val path: String, val name: String, val folder: String)
 object FileHomeLogic {
     const val RECENT_LIMIT = 8
 
+    /** Einstieg in die Wiederherstellung; steht immer unter den Abschnitten. */
+    const val RECOVER_HEADING = "Wiederherstellen"
+    const val RECOVER_LABEL = "Gelöschte Dateien wiederherstellen"
+    const val RECOVER_HINT = "USB-Stick, SD-Karte, Abbild oder Reste"
+
     fun parseMode(raw: String?): FmStartMode =
         FmStartMode.values().firstOrNull { it.name == raw } ?: FmStartMode.LAST
 

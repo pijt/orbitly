@@ -197,6 +197,17 @@ object FloatingPlayerLogic {
     /** Gemerkten Index auf die Liste begrenzen (0 bei leerer Liste). */
     fun clampIndex(index: Int, count: Int): Int = if (count <= 0) 0 else index.coerceIn(0, count - 1)
 
+    /**
+     * Gemerkte Liste ohne die Einträge, für die [hidden] gilt, samt passendem Index.
+     * Fällt der gemerkte Eintrag selbst weg, gilt der nächste sichtbare.
+     */
+    fun visibleList(items: List<String>, index: Int, hidden: (String) -> Boolean): Pair<List<String>, Int> {
+        val flags = items.map { item -> hidden(item) }
+        val list = items.filterIndexed { i, _ -> !flags[i] }
+        val before = flags.take(clampIndex(index, items.size)).count { !it }
+        return list to clampIndex(before, list.size)
+    }
+
     /** Zeit als m:ss bzw. h:mm:ss. */
     fun formatTime(ms: Long): String {
         val total = max(0L, ms) / 1000
@@ -220,14 +231,45 @@ internal object FloatingPlayerPrefs {
     fun subtitles(c: Context): Boolean = p(c).getBoolean("fp_subtitles", true)
     fun saveSubtitles(c: Context, v: Boolean) { p(c).edit().putBoolean("fp_subtitles", v).apply() }
 
-    /** Zuletzt im schwebenden Player gespielte Liste (Uri-Strings) und Index, für den Start aus dem Flow-Menü. */
-    fun lastList(c: Context): List<String> = FloatingPlayerLogic.decodeList(p(c).getString("fp_last_list", null))
-    fun lastIndex(c: Context): Int = p(c).getInt("fp_last_index", 0)
-    fun saveLast(c: Context, list: List<String>, index: Int) {
-        p(c).edit().putString("fp_last_list", FloatingPlayerLogic.encodeList(list))
-            .putInt("fp_last_index", FloatingPlayerLogic.clampIndex(index, list.size)).apply()
+    /**
+     * Liste und Index des Privat-Modus: nur im Arbeitsspeicher, nie auf dem Gerät. Beim ersten Zugriff
+     * im Normalbetrieb werden sie verworfen.
+     */
+    @Volatile private var privateLast: Pair<List<String>, Int>? = null
+
+    /** Vergisst die im Privat-Modus gespielte Liste. */
+    fun clearPrivate() { privateLast = null }
+
+    /** Zuletzt im schwebenden Player gespielte Liste (Uri-Strings) und Index; Privat-Modus und Normalbetrieb getrennt. */
+    fun lastList(c: Context): List<String> {
+        if (PrivateMode.active) return privateLast?.first.orEmpty()
+        clearPrivate()
+        return FloatingPlayerLogic.decodeList(p(c).getString("fp_last_list", null))
     }
-    fun saveLastIndex(c: Context, index: Int) { p(c).edit().putInt("fp_last_index", index.coerceAtLeast(0)).apply() }
+
+    fun lastIndex(c: Context): Int =
+        if (PrivateMode.active) privateLast?.second ?: 0 else p(c).getInt("fp_last_index", 0)
+
+    fun saveLast(c: Context, list: List<String>, index: Int) {
+        val at = FloatingPlayerLogic.clampIndex(index, list.size)
+        if (PrivateMode.active) {
+            privateLast = list.toList() to at
+            return
+        }
+        clearPrivate()
+        p(c).edit().putString("fp_last_list", FloatingPlayerLogic.encodeList(list)).putInt("fp_last_index", at).apply()
+    }
+
+    /**
+     * Merkt den Index zur laufenden Liste. [startedPrivate] sagt, in welchem Modus die Liste gestartet wurde:
+     * Hat der Modus seitdem gewechselt, gehört der Index nicht zur gemerkten Liste und wird nicht gespeichert.
+     */
+    fun saveLastIndex(c: Context, index: Int, startedPrivate: Boolean = PrivateMode.active) {
+        if (startedPrivate != PrivateMode.active) return
+        val at = index.coerceAtLeast(0)
+        if (startedPrivate) privateLast = privateLast?.copy(second = at)
+        else p(c).edit().putInt("fp_last_index", at).apply()
+    }
 }
 
 /**
@@ -245,6 +287,8 @@ object FloatingPlayer {
     private var wm: WindowManager? = null
     private var uris: List<Uri> = emptyList()
     private var ticker: Runnable? = null
+    /** Im Privat-Modus gestartet: dann endet das Fenster mit dem Privat-Modus. */
+    private var startedPrivate = false
     private val handler = Handler(Looper.getMainLooper())
 
     val isShowing: Boolean get() = frame != null
@@ -255,6 +299,7 @@ object FloatingPlayer {
         if (uris.isEmpty() || !Settings.canDrawOverlays(app)) return false
         close()
         this.uris = uris
+        startedPrivate = PrivateMode.active
         FloatingPlayerPrefs.saveLast(app, uris.map { uri -> uri.toString() }, index)
         val manager = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = manager
@@ -410,13 +455,19 @@ object FloatingPlayer {
                     val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                     posText.text = FloatingPlayerLogic.formatTime(FloatingPlayerLogic.positionFromProgress(progress, dur))
                     // TalkBack und Tastatur ändern den Wert, ohne zu ziehen: dann gleich springen.
-                    if (!dragging && dur > 0) exo.seekTo(FloatingPlayerLogic.positionFromProgress(progress, dur))
+                    if (!dragging && dur > 0) {
+                        exo.seekTo(FloatingPlayerLogic.positionFromProgress(progress, dur))
+                        PlayerPlayPause.wake(exo)
+                    }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar) { dragging = true }
                 override fun onStopTrackingTouch(sb: SeekBar) {
                     dragging = false
                     val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                    if (dur > 0) exo.seekTo(FloatingPlayerLogic.positionFromProgress(sb.progress, dur))
+                    if (dur > 0) {
+                        exo.seekTo(FloatingPlayerLogic.positionFromProgress(sb.progress, dur))
+                        PlayerPlayPause.wake(exo)
+                    }
                 }
             })
         }
@@ -464,20 +515,22 @@ object FloatingPlayer {
             FloatingPlayerLogic.playlistTarget(exo.currentMediaItemIndex, exo.mediaItemCount, -1)
                 ?.let {
                     exo.seekTo(it, 0L)
-                    if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
+                    PlayerPlayPause.wake(exo)
                 }
         }
         val backBtn = button("−10 s", PlayerHudLogic.jumpDescription(seconds = 10, forward = false)) {
             exo.seekTo(FloatingPlayerLogic.seekTarget(exo.currentPosition, -FloatingPlayerLogic.SKIP_MS, exo.duration.takeIf { d -> d != C.TIME_UNSET } ?: 0L))
+            PlayerPlayPause.wake(exo)
         }
         val fwdBtn = button("+10 s", PlayerHudLogic.jumpDescription(seconds = 10, forward = true)) {
             exo.seekTo(FloatingPlayerLogic.seekTarget(exo.currentPosition, FloatingPlayerLogic.SKIP_MS, exo.duration.takeIf { d -> d != C.TIME_UNSET } ?: 0L))
+            PlayerPlayPause.wake(exo)
         }
         val nextBtn = button("⏭", "Nächster Titel") {
             FloatingPlayerLogic.playlistTarget(exo.currentMediaItemIndex, exo.mediaItemCount, 1)
                 ?.let {
                     exo.seekTo(it, 0L)
-                    if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
+                    PlayerPlayPause.wake(exo)
                 }
         }
         val subBtn = button(FloatingPlayerLogic.subtitleLabel(subsOn)) {
@@ -531,12 +584,13 @@ object FloatingPlayer {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 errorText.visibility = View.GONE
                 showListState()
-                FloatingPlayerPrefs.saveLastIndex(app, exo.currentMediaItemIndex)
+                FloatingPlayerPrefs.saveLastIndex(app, exo.currentMediaItemIndex, startedPrivate)
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) pendingResume = true
             }
             override fun onPlaybackStateChanged(state: Int) {
                 showPlayState()
-                if (state == Player.STATE_READY) errorText.visibility = View.GONE
+                // Neuer Versuch (Laden) oder es läuft wieder: die alte Meldung stimmt dann nicht mehr.
+                if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) errorText.visibility = View.GONE
                 if (state == Player.STATE_READY && pendingResume) {
                     pendingResume = false
                     val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
@@ -577,6 +631,7 @@ object FloatingPlayer {
         val tick = object : Runnable {
             override fun run() {
                 if (frame !== root) return
+                if (privateModeLeft()) { close(); return }
                 val dur = exo.duration.takeIf { it != C.TIME_UNSET } ?: 0L
                 if (!dragging) {
                     seek.progress = FloatingPlayerLogic.progress(exo.currentPosition, dur)
@@ -608,10 +663,19 @@ object FloatingPlayer {
     fun toggleLast(context: Context): Boolean {
         if (isShowing) { close(); return true }
         val app = context.applicationContext
-        val list = FloatingPlayerPrefs.lastList(app).map { text -> Uri.parse(text) }
+        // Im Normalbetrieb erscheint nichts, was ausgeblendet ist (auch keine Reste aus älteren Versionen).
+        val rules = !HideRules.current().isEmpty || PrivateAreas.all().isNotEmpty()
+        val (list, index) = FloatingPlayerLogic.visibleList(
+            items = FloatingPlayerPrefs.lastList(app),
+            index = FloatingPlayerPrefs.lastIndex(app),
+            hidden = { uri -> rules && HideRules.isHiddenUri(app, uri) },
+        )
         if (list.isEmpty()) return false
-        return show(app, list, FloatingPlayerLogic.clampIndex(FloatingPlayerPrefs.lastIndex(app), list.size))
+        return show(app, list.map { text -> Uri.parse(text) }, index)
     }
+
+    /** true = im Privat-Modus gestartet, der inzwischen beendet ist. */
+    private fun privateModeLeft(): Boolean = startedPrivate && !PrivateMode.active
 
     private fun keyOf(item: MediaItem?): String? = item?.localConfiguration?.uri?.toString()
 
@@ -656,10 +720,14 @@ object FloatingPlayer {
         engine = null
         player = null
         store = null
+        uris = emptyList()
+        startedPrivate = false
     }
 
     /** Beendet das Overlay und öffnet den Vollbild-Player mit der aktuellen Wiedergabeliste. */
     private fun toFullscreen(context: Context) {
+        // Der Vollbild-Player würde den Titel sonst in den normalen Verlauf schreiben.
+        if (privateModeLeft()) { close(); return }
         val list = uris
         val index = player?.currentMediaItemIndex ?: 0
         val position = player?.currentPosition ?: 0L

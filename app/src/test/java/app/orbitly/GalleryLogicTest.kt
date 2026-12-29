@@ -180,11 +180,33 @@ class GalleryLogicTest {
         assertEquals("4 Dateien löschen?", GalleryLogic.deleteTitle(4))
         assertEquals(
             "a, b, c und 1 weitere werden vom Gerät gelöscht. Das lässt sich nicht rückgängig machen.",
-            GalleryLogic.deleteMessage(listOf(img("a"), img("b"), img("c"), img("d"))),
+            GalleryLogic.deleteMessage(items = listOf(img("a"), img("b"), img("c"), img("d")), trash = false),
         )
         assertEquals(
             "a wird vom Gerät gelöscht. Das lässt sich nicht rückgängig machen.",
-            GalleryLogic.deleteMessage(listOf(img("a"))),
+            GalleryLogic.deleteMessage(items = listOf(img("a")), trash = false),
+        )
+    }
+
+    /** „Nicht rückgängig“ darf nur dastehen, wenn es stimmt. */
+    @Test fun rueckfrageMitPapierkorbBehauptetKeinEndgueltigesLoeschen() {
+        for (n in listOf(1, 2, 5)) {
+            val text = GalleryLogic.deleteMessage(items = (1..n).map { img("b$it") }, trash = true)
+            assertFalse(text, text.contains("nicht rückgängig"))
+            assertTrue(text, text.contains("Papierkorb") && text.contains("„Rückgängig“"))
+        }
+    }
+
+    @Test fun rueckmeldungPapierkorbUndWiederherstellen() {
+        assertEquals("2 Dateien in den Papierkorb gelegt.", GalleryLogic.deleteResult(deleted = 2, failed = 0, trash = true))
+        assertEquals("1 Datei wiederhergestellt.", GalleryLogic.restoreResult(restored = 1, failed = 0))
+        assertEquals(
+            "Wiederherstellen abgebrochen, 2 Dateien bleiben im Papierkorb.",
+            GalleryLogic.restoreResult(restored = 0, failed = 2, cancelled = true),
+        )
+        assertEquals(
+            "1 Datei wiederhergestellt. 1 Datei konnte nicht wiederhergestellt werden.",
+            GalleryLogic.restoreResult(restored = 1, failed = 1),
         )
     }
 

@@ -64,6 +64,43 @@ object BrowserTexts {
         return ErrorPage("Verbindung nicht sicher", "$why Zu deinem Schutz wurde die Seite nicht geöffnet.")
     }
 
+    /** Seite, die beim Anzeigen wiederholt abgestürzt ist. */
+    fun crashPage(): ErrorPage = ErrorPage(
+        "Die Seite wurde unerwartet beendet",
+        "Das ist gerade mehrmals passiert. Schließe andere Tabs oder Apps und versuche es dann erneut.",
+    )
+
+    /** Rechnername ohne Port, klein geschrieben; leer, wenn keiner erkennbar ist. */
+    private fun hostOf(url: String?): String {
+        val authority = url.orEmpty().substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfterLast('@')
+        val host = if (authority.startsWith("[")) authority.substringBefore(']') + "]" else authority.substringBefore(':')
+        return host.lowercase()
+    }
+
+    /** Gehört der anmeldende Server [server] zur Adresse der Seite [pageUrl]? */
+    fun authSameHost(server: String, pageUrl: String?): Boolean =
+        server.isNotBlank() && server.lowercase() == hostOf(pageUrl)
+
+    /**
+     * Ginge das Passwort unverschlüsselt über das Netz? Die WebView nennt nur den Rechnernamen. Für den Server der Seite
+     * zählt deshalb deren Adresse, sonst die letzte Anfrage an ihn ([lastWasHttp], null = keine gesehen).
+     * Im Zweifel entscheidet die Seite: nur https gilt als verschlüsselt.
+     */
+    fun authInsecure(server: String, pageUrl: String?, lastWasHttp: Boolean?): Boolean {
+        val pageSecure = pageUrl.orEmpty().startsWith("https://", ignoreCase = true)
+        return if (authSameHost(server, pageUrl)) !pageSecure else lastWasHttp ?: !pageSecure
+    }
+
+    fun authText(server: String, pageUrl: String?): String =
+        "Der Server „$server“ verlangt Benutzername und Passwort.\nSeite: ${siteName(pageUrl.orEmpty())}"
+
+    const val AUTH_FOREIGN = "Der Server gehört nicht zur Adresse der Seite. Melde dich nur an, wenn du ihn kennst."
+    const val AUTH_INSECURE =
+        "Achtung: Die Verbindung ist nicht verschlüsselt. Andere im selben Netz können Benutzername und Passwort mitlesen."
+    const val AUTH_REJECTED = "Benutzername oder Passwort wurde nicht angenommen."
+    const val AUTH_NOT_SAVED = "Orbitly speichert die Zugangsdaten nicht."
+
     /** Gleiche Adresse, ohne auf http/https, Anker und Schrägstrich am Ende zu achten. */
     fun sameAddress(a: String?, b: String?): Boolean {
         fun norm(s: String) = s.substringAfter("://").substringBefore('#').trimEnd('/')

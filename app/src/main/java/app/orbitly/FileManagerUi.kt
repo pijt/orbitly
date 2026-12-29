@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.clickable
@@ -727,6 +728,8 @@ fun FmFileList(
     navKey: String? = null,
     /** Hinweise am Ende der Liste (z. B. ausgeblendete Einträge); null = keine. */
     footer: (@Composable () -> Unit)? = null,
+    /** Pfad eines Suchtreffers: dorthin rollen und ihn hervorheben; null = keiner. Braucht [navMemory] und [navKey]. */
+    highlight: String? = null,
 ) {
     val context = LocalContext.current
     val version = FileSettings.version.intValue
@@ -736,18 +739,23 @@ fun FmFileList(
     // Die Einträge gehören zum Ordner [navKey], wenn ihr Elternordner dem Schlüssel entspricht (sonst steht noch der alte Ordner da)
     val navReady = navMemory != null && navKey != null && items.isNotEmpty() &&
         FileNavLogic.parent(items.first().path) == FileNavLogic.clean(navKey)
+    val hitIndex = remember(items, highlight) { if (highlight == null) -1 else items.indexOfFirst { it.path == highlight } }
     if (grid) {
         val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-        if (navMemory != null && navKey != null) FileNavScrollSync(gridState, navMemory, FileNavLogic.clean(navKey), navReady)
+        val gridDragged by gridState.interactionSource.collectIsDraggedAsState()
+        val target = fmHitTarget(highlight, hitIndex, gridDragged)
+        if (navMemory != null && navKey != null) FileNavScrollSync(gridState, navMemory, FileNavLogic.clean(navKey), navReady, target)
         LazyVerticalGrid(columns = GridCells.Adaptive(size.dp), modifier = modifier, state = gridState) {
             gridItems(items, key = { it.path }) { item ->
-                FmEntry(item, true, item.path in selected, selected, selecting, actions, onToggle, thumbs, thumbs, fields, extraInfo = extraInfo)
+                FmEntry(item, true, item.path in selected, selected, selecting, actions, onToggle, thumbs, thumbs, fields, extraInfo = extraInfo, isHit = item.path == highlight)
             }
             if (footer != null) item(key = "fm_footer", span = { GridItemSpan(maxLineSpan) }) { footer() }
         }
     } else {
         val listState = rememberLazyListState()
-        if (navMemory != null && navKey != null) FileNavScrollSync(listState, navMemory, FileNavLogic.clean(navKey), navReady)
+        val listDragged by listState.interactionSource.collectIsDraggedAsState()
+        val target = fmHitTarget(highlight, hitIndex, listDragged)
+        if (navMemory != null && navKey != null) FileNavScrollSync(listState, navMemory, FileNavLogic.clean(navKey), navReady, target)
         val curItems by rememberUpdatedState(items)
         val curSelected by rememberUpdatedState(selected)
         val curChange by rememberUpdatedState(onSelectionChange)
@@ -797,13 +805,25 @@ fun FmFileList(
             items(items, key = { it.path }) { item ->
                 FmEntry(
                     item, false, item.path in selected, selected, selecting, actions, onToggle, thumbs, thumbs, fields,
-                    dragSelect = onSelectionChange != null, extraInfo = extraInfo,
+                    dragSelect = onSelectionChange != null, extraInfo = extraInfo, isHit = item.path == highlight,
                 )
                 HorizontalDivider()
             }
             if (footer != null) item(key = "fm_footer") { footer() }
         }
     }
+}
+
+/**
+ * Rollziel für den Suchtreffer. Folgt ihm, wenn die Liste sich neu sortiert, aber nur bis zum ersten Wischen:
+ * danach bleibt der Wert stehen, damit die Liste nicht unter dem Finger wegspringt.
+ */
+@Composable
+private fun fmHitTarget(highlight: String?, index: Int, dragged: Boolean): Int {
+    val state = remember(highlight) { intArrayOf(-1, 1) } // [Ziel, folgt noch]
+    if (dragged) state[1] = 0
+    if (state[1] == 1 && index >= 0) state[0] = index
+    return state[0]
 }
 
 /** Ein Eintrag: Tippen öffnet (oder wählt bei aktiver Auswahl), langes Tippen startet Auswahl/Kontextmenü. */
@@ -823,12 +843,18 @@ private fun FmEntry(
     /** Bereichsauswahl per Ziehen aktiv: Long-Press auf gewählten Eintrag öffnet kein Menü. */
     dragSelect: Boolean = false,
     extraInfo: (FileItem) -> String? = { null },
+    /** Suchtreffer: farblich und mit Text hervorgehoben. */
+    isHit: Boolean = false,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     // Gewählte Einträge sind farblich hinterlegt, nicht nur mit Haken markiert.
     val tint by animateColorAsState(
-        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent,
+        when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            isHit -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+            else -> androidx.compose.ui.graphics.Color.Transparent
+        },
         label = "fmSelected",
     )
     var menu by remember { mutableStateOf(false) }
@@ -854,7 +880,7 @@ private fun FmEntry(
             )
         }
     }
-    val info = listOfNotNull(extraInfo(item), infoText(context, item, fields, duration, extra).ifBlank { null }).joinToString("  ")
+    val info = listOfNotNull(if (isHit) "Suchtreffer" else null, extraInfo(item), infoText(context, item, fields, duration, extra).ifBlank { null }).joinToString("  ")
     // Tippen öffnet (bzw. wählt); langes Tippen wählt direkt, bei aktiver Auswahl öffnet es das Kontextmenü.
     val click = Modifier.combinedClickable(
         onClick = { if (selecting) onToggle(item) else actions.onOpen(item) },

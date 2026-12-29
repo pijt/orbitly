@@ -67,8 +67,9 @@ object OpenWith {
     /**
      * Öffnet [uri]. chooser=false: interne Viewer/Player, sonst gemerkte Standard-App bzw. System-Chooser.
      * chooser=true („Öffnen mit“): immer System-Chooser, gewählte App wird als Standard gemerkt.
+     * [siblings]: Dateien gleicher Art aus demselben Ordner in angezeigter Reihenfolge (nur eigene Uris), [uri] steht an [index].
      */
-    fun open(context: Context, uri: Uri, mime: String?, chooser: Boolean) {
+    fun open(context: Context, uri: Uri, mime: String?, chooser: Boolean, siblings: List<Uri> = emptyList(), index: Int = 0) {
         val name = displayName(context, uri)
         val resolvedMime = mime?.takeIf { it.isNotBlank() && it != "*/*" }
             ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(OpenType.extension(name))
@@ -82,10 +83,20 @@ object OpenWith {
             }
             if (!chooser && OpenType.opensInternally(kind)) {
                 if (kind == OpenType.Kind.VIDEO || kind == OpenType.Kind.AUDIO) {
-                    VideoPlayerActivity.start(context, listOf(uri))
+                    if (siblings.getOrNull(index) == uri) VideoPlayerActivity.start(context, siblings, index)
+                    else VideoPlayerActivity.start(context, listOf(uri))
                 } else {
-                    start(context, Intent(context, ViewerActivity::class.java).setDataAndType(uri, resolvedMime)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    val view = Intent(context, ViewerActivity::class.java).setDataAndType(uri, resolvedMime)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (kind == OpenType.Kind.IMAGE && siblings.size > 1 && siblings.getOrNull(index) == uri) {
+                        val all = siblings.map { it.toString() }
+                        if (PlaylistHandoff.needsHandoff(all.size)) {
+                            view.putExtra(PlaylistHandoff.EXTRA_TOKEN, PlaylistHandoff.put(all, index))
+                        } else {
+                            view.putStringArrayListExtra(ViewerActivity.EXTRA_SIBLINGS, ArrayList(all))
+                        }
+                    }
+                    start(context, view)
                 }
                 return
             }

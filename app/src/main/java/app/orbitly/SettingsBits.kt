@@ -357,17 +357,15 @@ fun SettingsPermissionsPanel(
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= 30) {
-            StatusRow(
-                title = "Zugriff auf alle Dateien",
-                purpose = "Damit der Dateimanager alle Ordner zeigt, nicht nur Medien und App-Ordner.",
-                ok = filesOk,
-                actionLabel = "Erlaubnis öffnen",
-                optional = true,
-                onManage = { FileSettings.openAllFilesAccess(context) },
-                onAction = { FileSettings.openAllFilesAccess(context) },
-            )
-        }
+        StatusRow(
+            title = "Zugriff auf alle Dateien",
+            purpose = "Damit der Dateimanager alle Ordner zeigt, nicht nur Medien und App-Ordner.",
+            ok = filesOk,
+            actionLabel = if (Build.VERSION.SDK_INT >= 30) "Erlaubnis öffnen" else "Erlauben",
+            optional = true,
+            onManage = { FileSettings.openAllFilesAccess(context) },
+            onAction = { FileSettings.openAllFilesAccess(context) },
+        )
         val shizukuApp = context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
         StatusRow(
             title = "Shizuku",

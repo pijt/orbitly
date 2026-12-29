@@ -449,7 +449,7 @@ fun FileSearchDialog(source: FileSource, startPath: String, onOpen: (FileItem) -
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable(onClickLabel = "Ordner öffnen") { job?.cancel(); onOpen(m.item) }
+                                .clickable(onClickLabel = "Im Ordner zeigen") { job?.cancel(); onOpen(m.item) }
                                 .heightIn(min = 48.dp)
                                 .padding(vertical = 6.dp),
                         ) {
@@ -459,7 +459,7 @@ fun FileSearchDialog(source: FileSource, startPath: String, onOpen: (FileItem) -
                             )
                             Text(m.line, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "Ordner öffnen: ${m.folder}", style = MaterialTheme.typography.labelSmall,
+                                "Im Ordner zeigen: ${m.folder}", style = MaterialTheme.typography.labelSmall,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -470,7 +470,7 @@ fun FileSearchDialog(source: FileSource, startPath: String, onOpen: (FileItem) -
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable(onClickLabel = "Ordner öffnen") { job?.cancel(); onOpen(item) }
+                                .clickable(onClickLabel = if (item.isDir) "Ordner öffnen" else "Im Ordner zeigen") { job?.cancel(); onOpen(item) }
                                 .heightIn(min = 48.dp)
                                 .padding(vertical = 6.dp),
                         ) {

@@ -373,7 +373,7 @@ fun JobListBar(
     runner: JobRunner = JobRunner.shared,
 ) {
     val all by runner.jobs.collectAsState()
-    val (finished, active) = all.filter { it.kind in kinds }.partition { it.state.finished }
+    val (finished, active) = all.filter { it.kind in kinds && (PrivateMode.active || !runner.isDiscreet(it.id)) }.partition { it.state.finished }
     val list = active + finished.asReversed()
     var showErrors by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     if (list.isEmpty()) return

@@ -12,7 +12,6 @@ import android.os.Build
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -29,19 +28,15 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,17 +46,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -111,26 +102,13 @@ class VideoPlayerActivity : ComponentActivity() {
     private lateinit var store: PlayerStore
     private var cfg = PlayerCoreConfig()
 
-    /** Schlüssel des Eintrags, dessen Fortsetz-Position beim nächsten STATE_READY angewendet wird. */
-    private var resumeKey: String? = null
-    private var lastKey: String? = null
-    private var durationNotedFor: String? = null
-    private var tracksRestored = false
-    private val nameSizeCache = HashMap<String, Pair<String, Long>>()
-    private var loudness: LoudnessEnhancer? = null
-    private var boostPercent = 100
     private var manualOrientation = false
     /** Sperre aus der Oberfläche: blockiert Bild-in-Bild und Tasten. */
     @Volatile private var uiLocked = false
     private var errorDialog: android.app.AlertDialog? = null
+    /** Das Pop-up hat übernommen: Dieser Player darf nicht im Hintergrund weiterspielen. */
+    private var poppedUp = false
     private val handler = Handler(Looper.getMainLooper())
-    private val periodicSave = object : Runnable {
-        override fun run() {
-            val p = engine.player
-            if (PlayerKeyLogic.periodicSaveDue(p.isPlaying, cfg.resume, p.isCurrentMediaItemLive)) saveNow()
-            handler.postDelayed(this, PlayerKeyLogic.SAVE_INTERVAL_MS)
-        }
-    }
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -142,38 +120,7 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     private val listener = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val key = keyOf(mediaItem)
-            if (key != lastKey) {
-                lastKey = key
-                resumeKey = if (cfg.resume && !engine.player.isCurrentMediaItemLive) key else null
-            }
-            tracksRestored = false
-            autoSidecar(mediaItem)
-        }
-
-        override fun onTracksChanged(tracks: Tracks) {
-            // Gemerkte Ton-/Untertitelwahl genau einmal pro Datei anwenden (danach gilt die Wahl des Nutzers).
-            if (tracksRestored || tracks.groups.isEmpty()) return
-            val key = keyOf(engine.player.currentMediaItem) ?: return
-            tracksRestored = true
-            PlayerTracks.restoreChoice(this@VideoPlayerActivity, engine.player, key)
-        }
-
-        override fun onPositionDiscontinuity(
-            oldPosition: Player.PositionInfo,
-            newPosition: Player.PositionInfo,
-            reason: Int,
-        ) {
-            val oldKey = keyOf(oldPosition.mediaItem) ?: return
-            if (oldKey == keyOf(newPosition.mediaItem)) return
-            if (!cfg.resume) return
-            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                store.clearPosition(oldKey)
-            } else {
-                store.savePosition(oldKey, oldPosition.positionMs, 0L)
-            }
-        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { autoSidecar(mediaItem) }
 
         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
             applyOrientation(videoSize.width, videoSize.height)
@@ -183,21 +130,8 @@ class VideoPlayerActivity : ComponentActivity() {
         override fun onIsPlayingChanged(isPlaying: Boolean) { applyKeepOn(isPlaying); updatePipParams() }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (PlayerErrorLogic.isBehindLiveWindow(error.errorCode)) {
-                engine.player.seekToDefaultPosition()
-                engine.player.prepare()
-                return
-            }
-            showPlayerError(error)
-        }
-
-        override fun onAudioSessionIdChanged(audioSessionId: Int) { setupLoudness(audioSessionId) }
-
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) { applyResume(); noteDuration() }
-            if (playbackState == Player.STATE_ENDED) {
-                clearCurrentPosition()
-            }
+            // Zurück zum Live-Fenster springt der PlayerKeeper von selbst.
+            if (!PlayerErrorLogic.isBehindLiveWindow(error.errorCode)) showPlayerError(error)
         }
     }
 
@@ -233,13 +167,38 @@ class VideoPlayerActivity : ComponentActivity() {
         store = PlayerStore(this)
         keepPlayingInBackground = cfg.backgroundAudio
         val (uris, index) = readUris(intent)
-        if (uris.isEmpty()) {
+        val startMs = intent.getLongExtra(EXTRA_START, 0L)
+        val running = current
+        // „Player öffnen“ oder derselbe Titel: die laufende Wiedergabe übernehmen, statt neu zu laden.
+        val adopted = running?.takeIf { e ->
+            e.keeper?.privateEnded != true && (uris.isEmpty() || e.owner == null && e.keeper?.startedPrivate == PrivateMode.active) &&
+                PlayerHandover.adopts(
+                    asked = uris.map { it.toString() }, askedIndex = index, startMs = startMs,
+                    loaded = e.uris().map { it.toString() }, loadedIndex = e.player.currentMediaItemIndex,
+                    positionMs = e.player.currentPosition,
+                )
+        }
+        if (uris.isEmpty() && adopted == null) {
             failStart("Es ist keine Datei zum Abspielen da. Bitte wähle ein Video aus.")
             return
         }
-        recordRecent(uris, index, intent)
-        val startMs = intent.getLongExtra(EXTRA_START, 0L)
-        engine = PlayerEngine(this, cfg.decoder, cfg.seekExact)
+        if (uris.isNotEmpty()) recordRecent(uris, index, intent)
+        // Andere Liste, aber derselbe Titel läuft gerade: an der Stelle weiter.
+        var at = startMs
+        if (adopted != null) {
+            adopted.owner?.let { it.detach(); it.finish() }
+            engine = adopted
+        } else {
+            if (running != null) {
+                val now = running.player.currentMediaItem?.localConfiguration?.uri
+                if (startMs == 0L && running.owner == null && running.player.playWhenReady && now == uris.getOrNull(index) &&
+                    running.player.playbackState != Player.STATE_ENDED && !running.player.isCurrentMediaItemLive
+                ) at = running.player.currentPosition
+                retire(running)
+            }
+            engine = PlayerEngine(this, cfg.decoder, cfg.seekExact)
+        }
+        engine.owner = this
         current = engine
         androidx.core.content.ContextCompat.registerReceiver(
             this, pipReceiver, IntentFilter(ACTION_PIP_TOGGLE), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
@@ -249,17 +208,25 @@ class VideoPlayerActivity : ComponentActivity() {
             if (cfg.rememberBrightness) savedBrightness().takeIf { it >= 0f } else null,
             cfg.rememberBrightness,
         )?.let { setBrightness(this, it) }
-        boostPercent = PlayerSettings.volumeBoostPercent(this)
         engine.player.repeatMode = cfg.endBehavior.repeatMode
         engine.player.pauseAtEndOfMediaItems = cfg.endBehavior.pauseAtEnd
         engine.player.addListener(listener)
-        engine.load(uris, index, startMs)
-        handler.postDelayed(periodicSave, PlayerKeyLogic.SAVE_INTERVAL_MS)
-        PlayerSettings.defaultSpeed(this).let { if (it != 1f) engine.speed = it }
-        setupLoudness(engine.player.audioSessionId)
-        lastKey = keyOf(engine.player.currentMediaItem)
+        if (adopted == null) {
+            val keeper = PlayerKeeper(this, engine, cfg.resume)
+            engine.keeper = keeper
+            engine.load(uris, index, at)
+            PlayerSettings.defaultSpeed(this).let { if (it != 1f) engine.speed = it }
+            engine.applyBoost(PlayerSettings.volumeBoostPercent(this))
+            keeper.loaded(explicitStart = at != 0L)
+        } else {
+            val p = engine.player
+            // Nach einer Neuerstellung des Fensters (z. B. hell/dunkel) muss die Liste wieder im Intent stehen.
+            if (uris.isEmpty()) setIntent(playIntent(this, engine.uris(), p.currentMediaItemIndex, 0L)) else PlaybackLogic.play(p)
+            applyOrientation(p.videoSize.width, p.videoSize.height)
+            if (engine.sidecarKey != keyOf(p.currentMediaItem)) autoSidecar(p.currentMediaItem)
+            if (uris.isEmpty()) p.playerError?.let { e -> handler.post { showPlayerError(e) } }
+        }
         applyKeepOn(engine.player.playWhenReady)
-        resumeKey = if (startMs == 0L && cfg.resume && !engine.player.isCurrentMediaItemLive) lastKey else null
 
         setContent {
             MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
@@ -269,8 +236,8 @@ class VideoPlayerActivity : ComponentActivity() {
                     onPip = { enterPictureInPicture(force = true) },
                     onPopup = { popUp() },
                     onRotate = { rotateManually() },
-                    initialBoost = boostPercent,
-                    onBoost = { setBoost(it) },
+                    initialBoost = engine.boostPercent,
+                    onBoost = { engine.applyBoost(it) },
                     onBrightnessDone = { saveBrightness(it) },
                     onLockedChange = { uiLocked = it; updatePipParams() },
                 )
@@ -280,12 +247,36 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onPause() {
         saveNow()
+        // Hier und nicht erst in onDestroy: Danach kann schon das nächste Player-Fenster aufgehen.
+        if (isFinishing) handOver()
         super.onPause()
+    }
+
+    /** „Zurück“ bei eingeschalteter Hintergrundwiedergabe: Der Dienst übernimmt den laufenden Player. */
+    private fun handOver() {
+        if (startFailed || poppedUp || !::engine.isInitialized || engine.owner !== this || current !== engine) return
+        val p = engine.player
+        if (!PlayerHandover.keepsPlaying(
+                backgroundOn = PlayerSettings.backgroundPlayback(this), playWhenReady = p.playWhenReady,
+                state = p.playbackState, privateEnded = engine.keeper?.privateEnded == true,
+            )
+        ) return
+        // Ohne Dienst gäbe es keine Steuerung: dann endet die Wiedergabe wie ohne die Option.
+        if (PlaybackService.start(this, keyOf(p.currentMediaItem)?.let { Uri.parse(it).lastPathSegment })) detach()
+    }
+
+    /** Löst dieses Fenster vom Player, ohne ihn freizugeben. */
+    private fun detach() {
+        engine.holdAccess()
+        engine.player.removeListener(listener)
+        engine.owner = null
+        engine.keeper?.handedOver()
     }
 
     override fun onStart() {
         super.onStart()
         if (startFailed || !::engine.isInitialized) return
+        if (engine.keeper?.privateEnded == true) { finish(); return }
         // Dienst schon im Vordergrund starten: er besitzt die MediaSession (Medientasten, Sperrbildschirm).
         PlaybackService.start(this, keyOf(engine.player.currentMediaItem)?.let { Uri.parse(it).lastPathSegment })
         // Einstellungen live übernehmen (Schalter "Hintergrund-Audio", Fortsetzen, Bildschirm an, Endverhalten).
@@ -297,6 +288,7 @@ class VideoPlayerActivity : ComponentActivity() {
         if (startFailed || !::engine.isInitialized) return
         cfg = PlayerCoreConfig.load(this).copy(orientation = cfg.orientation)
         keepPlayingInBackground = cfg.backgroundAudio
+        engine.keeper?.resume = cfg.resume
         engine.player.repeatMode = cfg.endBehavior.repeatMode
         engine.player.pauseAtEndOfMediaItems = cfg.endBehavior.pauseAtEnd
         applyKeepOn(engine.player.playWhenReady)
@@ -313,6 +305,11 @@ class VideoPlayerActivity : ComponentActivity() {
         saveNow()
         errorDialog?.dismiss()
         val startMs = intent.getLongExtra(EXTRA_START, 0L)
+        // Privat-Modus inzwischen gewechselt: Positionen ab jetzt im passenden Speicher merken.
+        if (engine.keeper?.startedPrivate != PrivateMode.active) {
+            engine.keeper?.close()
+            engine.keeper = PlayerKeeper(this, engine, cfg.resume)
+        }
         try {
             engine.load(uris, index, startMs)
         } catch (e: Exception) {
@@ -320,8 +317,7 @@ class VideoPlayerActivity : ComponentActivity() {
             Toast.makeText(this, "Die Dateien konnten nicht geladen werden. Bitte öffne sie noch einmal.", Toast.LENGTH_LONG).show()
             return
         }
-        lastKey = keyOf(engine.player.currentMediaItem)
-        resumeKey = if (startMs == 0L && cfg.resume && !engine.player.isCurrentMediaItemLive) lastKey else null
+        engine.keeper?.loaded(explicitStart = startMs != 0L)
     }
 
     /** Fehlerdialog mit Klartext und passenden Optionen. */
@@ -354,7 +350,7 @@ class VideoPlayerActivity : ComponentActivity() {
         val step = PlayerSettings.seekStepMs(this)
         when (a) {
             PlayerKeyLogic.Action.TOGGLE -> PlayerPlayPause.toggle(p)
-            PlayerKeyLogic.Action.PLAY -> p.play()
+            PlayerKeyLogic.Action.PLAY -> PlaybackLogic.play(p)
             PlayerKeyLogic.Action.PAUSE -> p.pause()
             PlayerKeyLogic.Action.SEEK_BACK -> engine.seekBy(-step)
             PlayerKeyLogic.Action.SEEK_FORWARD -> engine.seekBy(step)
@@ -366,13 +362,14 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (startFailed || !::engine.isInitialized) return
+        // Nach der Übergabe an den Dienst gehört der Player nicht mehr diesem Fenster.
+        if (startFailed || !::engine.isInitialized || engine.owner !== this) return
         // Hintergrund-Audio: nur pausieren, wenn der Schalter aus ist; sonst Wiedergabedienst (Benachrichtigung).
         keepPlayingInBackground = PlayerSettings.backgroundPlayback(this)
         cfg = cfg.copy(backgroundAudio = keepPlayingInBackground)
         if (!keepPlayingInBackground) engine.player.pause()
         else if (engine.player.playWhenReady && !isChangingConfigurations && !isInPictureInPictureMode) {
-            val t = lastKey?.let { Uri.parse(it).lastPathSegment }
+            val t = keyOf(engine.player.currentMediaItem)?.let { Uri.parse(it).lastPathSegment }
             PlaybackService.start(this, t)
         }
     }
@@ -383,38 +380,22 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(periodicSave)
+        handler.removeCallbacksAndMessages(null)
         errorDialog?.dismiss()
-        runCatching { loudness?.release() }
-        loudness = null
         runCatching { unregisterReceiver(pipReceiver) }
         if (::engine.isInitialized) {
             runCatching { engine.player.removeListener(listener) }
-            if (isFinishing) PlaybackService.stop(this)
-            if (current === engine) current = null
-            engine.release()
+            // Ist der Player an den Dienst oder ein neues Fenster übergegangen, bleibt er bestehen.
+            if (engine.owner === this) {
+                if (current === engine) {
+                    if (isFinishing) PlaybackService.stop(this)
+                    current = null
+                }
+                engine.owner = null
+                engine.release()
+            }
         }
         super.onDestroy()
-    }
-
-    /** Lautstärke-Verstärkung über 100 % (Einstellung) per LoudnessEnhancer an der ExoPlayer-Audio-Session. */
-    private fun setupLoudness(sessionId: Int) {
-        runCatching { loudness?.release() }
-        loudness = null
-        val gain = PlayerSettingsLogic.boostGainMb(boostPercent)
-        if (gain <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        loudness = runCatching {
-            LoudnessEnhancer(sessionId).also { it.setTargetGain(gain); it.setEnabled(true) }
-        }.getOrNull()
-    }
-
-    /** Boost-Stufe (100..200 %) live auf den LoudnessEnhancer anwenden. */
-    private fun setBoost(percent: Int) {
-        boostPercent = percent
-        if (loudness == null && percent > 100) setupLoudness(engine.player.audioSessionId)
-        else runCatching {
-            loudness?.let { it.setTargetGain(PlayerSettingsLogic.boostGainMb(percent)); it.setEnabled(percent > 100) }
-        }
     }
 
     private fun savedBrightness(): Float =
@@ -448,71 +429,14 @@ class VideoPlayerActivity : ComponentActivity() {
 
     private fun keyOf(item: MediaItem?): String? = item?.localConfiguration?.uri?.toString()
 
-    /** Merkt die Dauer des laufenden Videos in „Zuletzt gespielt“ (für den Fortschrittsbalken der Startansicht). */
-    private fun noteDuration() {
-        if (!::engine.isInitialized) return
-        val p = engine.player
-        val key = keyOf(p.currentMediaItem) ?: return
-        val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: return
-        if (p.isCurrentMediaItemLive || durationNotedFor == key) return
-        durationNotedFor = key
-        PlayerRecents(this).setDuration(key, dur)
-    }
-
-    private fun applyResume() {
-        val key = resumeKey ?: return
-        resumeKey = null
-        val p = engine.player
-        val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-        val at = store.resumePosition(key, dur, stableKeyOfCurrent())
-        if (at > 0) p.seekTo(at)
-    }
-
     private fun saveNow() {
-        if (!::engine.isInitialized || !cfg.resume) return
-        if (engine.player.isCurrentMediaItemLive) return
-        if (resumeKey != null) return // Fortsetz-Position noch nicht angewendet, nichts überschreiben
-        val p = engine.player
-        val key = keyOf(p.currentMediaItem) ?: return
-        if (p.playbackState == Player.STATE_ENDED) {
-            clearCurrentPosition()
-            return
-        }
-        val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-        store.savePosition(key, p.currentPosition, dur, stableKeyOfCurrent())
+        if (::engine.isInitialized && engine.owner === this) engine.keeper?.save()
     }
-
-    private fun clearCurrentPosition() {
-        val key = keyOf(engine.player.currentMediaItem) ?: return
-        store.clearPosition(key, stableKeyOfCurrent())
-    }
-
-    /** Stabiler Schlüssel (Name+Größe+Dauer) des aktuellen Eintrags; null bei Netz-Streams oder unbekannten Werten. */
-    private fun stableKeyOfCurrent(): String? {
-        val p = engine.player
-        val uri = p.currentMediaItem?.localConfiguration?.uri ?: return null
-        if (uri.scheme == "http" || uri.scheme == "https") return null
-        val ns = nameSizeCache[uri.toString()] ?: nameAndSize(uri)?.also { nameSizeCache[uri.toString()] = it } ?: return null
-        val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: return null
-        return PositionKeys.stable(ns.first, ns.second, dur)
-    }
-
-    private fun nameAndSize(uri: Uri): Pair<String, Long>? = runCatching {
-        if (uri.scheme == "file") {
-            val f = java.io.File(uri.path ?: return null)
-            return f.name to f.length()
-        }
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val n = c.getString(0) ?: return null
-                n to c.getLong(1)
-            } else null
-        }
-    }.getOrNull()
 
     /** Passende Untertitel neben einem file://-Video laden (nur, solange noch keine Untertitel am Eintrag hängen). */
     private fun autoSidecar(item: MediaItem?) {
         val conf = item?.localConfiguration ?: return
+        engine.sidecarKey = keyOf(item)
         if (conf.subtitleConfigurations.isNotEmpty()) return
         if (!PlayerSettings.subtitleAutoLoad(this)) return
         PlayerTracks.autoLoadSidecarAsync(this, engine.player, conf.uri)
@@ -570,6 +494,8 @@ class VideoPlayerActivity : ComponentActivity() {
         val list = (0 until p.mediaItemCount).mapNotNull { p.getMediaItemAt(it).localConfiguration?.uri }
         if (list.isEmpty()) return
         if (FloatingPlayer.show(this, list, p.currentMediaItemIndex, p.currentPosition)) {
+            poppedUp = true
+            p.pause()
             finish()
         } else {
             Toast.makeText(this, "Für das Pop-up fehlt eine Erlaubnis: Schalte in den Android-Einstellungen „Über anderen Apps anzeigen“ für Orbitly ein.", Toast.LENGTH_LONG).show()
@@ -586,8 +512,10 @@ class VideoPlayerActivity : ComponentActivity() {
                 }
             } else null
             val mime = i.type ?: runCatching { contentResolver.getType(uri) }.getOrNull()
-            val title = PlayerHomeLogic.displayTitle(name, uri.toString())
-            PlayerRecents(this).record(RecentItem(uri.toString(), title, PlayerHomeLogic.isVideo(mime, name ?: title)))
+            val recents = PlayerRecents(this)
+            val fileTitle = PlayerHomeLogic.displayTitle(name, uri.toString())
+            val title = PlayerRecentTitle.choose(recents.load().firstOrNull { it.uri == uri.toString() }?.title, name, uri.toString())
+            recents.record(RecentItem(uri.toString(), title, PlayerHomeLogic.isVideo(mime, name ?: fileTitle)))
         }
     }
 
@@ -623,7 +551,24 @@ class VideoPlayerActivity : ComponentActivity() {
         @Volatile
         var keepPlayingInBackground: Boolean = false
 
-        fun start(context: Context, uris: List<Uri>, index: Int = 0, startMs: Long = 0L) {
+        /** Vom Dienst beim Ende aufgerufen: gibt den Player frei, sofern kein Fenster ihn besitzt. */
+        fun endHandedOver() {
+            val e = current ?: return
+            if (e.owner != null) return
+            current = null
+            e.keeper?.save()
+            e.release()
+        }
+
+        /** Beendet eine frühere Wiedergabe, bevor eine neue beginnt: nie zwei Player gleichzeitig. */
+        private fun retire(e: PlayerEngine) {
+            e.player.pause()
+            val window = e.owner
+            if (window == null) endHandedOver()
+            else { e.keeper?.save(); window.finish() }
+        }
+
+        private fun playIntent(context: Context, uris: List<Uri>, index: Int, startMs: Long): Intent {
             val i = Intent(context, VideoPlayerActivity::class.java)
                 .putExtra(EXTRA_INDEX, index)
                 .putExtra(EXTRA_START, startMs)
@@ -640,6 +585,11 @@ class VideoPlayerActivity : ComponentActivity() {
                     }
                 }
             }
+            return i
+        }
+
+        fun start(context: Context, uris: List<Uri>, index: Int = 0, startMs: Long = 0L) {
+            val i = playIntent(context, uris, index, startMs)
             if (context !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 context.startActivity(i)
@@ -726,7 +676,7 @@ private fun PlayerScreen(
     var fastNow by remember { mutableStateOf(PlayerKeyLogic.FAST_SPEED) }
     var boostNow by remember { mutableIntStateOf(initialBoost) }
     // Schlaf-Timer und A-B-Schleife laufen unabhängig von der Steuerleiste.
-    val features = remember { PlayerFeatureState() }
+    val features = engine.features
     LaunchedEffect(player) {
         while (true) {
             if (features.tick(player)) { hud = PlayerHudState(HudKind.INFO, "Schlaf-Timer abgelaufen"); hudTick++ }
@@ -770,6 +720,7 @@ private fun PlayerScreen(
         player.addListener(l)
         mediaUri = player.currentMediaItem?.localConfiguration?.uri
         playState = player.playbackState
+        videoW = player.videoSize.width; videoH = player.videoSize.height
         checkTracks(player.currentTracks)
         onDispose { player.removeListener(l) }
     }
@@ -833,6 +784,8 @@ private fun PlayerScreen(
                 scaleX = zoom; scaleY = zoom
                 translationX = pan.x; translationY = pan.y
             },
+            // Der Player kann das Fenster überleben; die Ansicht darf dann nicht an ihm hängen bleiben.
+            onRelease = { it.player = null },
             factory = { ctx ->
                 val exo = player
                 PlayerView(ctx).apply {
@@ -1058,7 +1011,7 @@ private fun PlayerScreen(
             ) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) {
                     Column {
-                        // Steuerleiste (Paket 8/11): Titel, Schnellmenü, Position, Sperre, A-B, Liste, Tempo
+                        // Steuerleiste (Paket 8/11): Titel, Schnellmenü, Position, Sperre, A-B, Liste, Tempo, Sprung, Drehen, Pop-up, Bild-in-Bild
                         PlayerControls(
                             player = player,
                             locked = locked,
@@ -1079,41 +1032,15 @@ private fun PlayerScreen(
                             onSettingsChanged = { (activity as? VideoPlayerActivity)?.reloadSettings(); settingsTick++ },
                             handSide = handSide,
                             onBusyChange = { barBusy = it },
+                            seekStepMs = seekStepMs,
+                            onSeekBy = { engine.seekBy(it) },
+                            onRotate = onRotate,
+                            onPopup = onPopup,
+                            onPip = onPip,
                             onSleepChange = { m ->
                                 if (m != null) showHud(PlayerHudState(HudKind.INFO, "Schlaf-Timer " + PlayerHudLogic.sleepLabel(m)))
                             },
                         )
-                        if (!locked) {
-                            // Einhand rechts: Leiste startet am rechten Ende (Daumen); links am linken. Knöpfe dann 56 dp.
-                            val quickScroll = rememberScrollState()
-                            LaunchedEffect(handSide, quickScroll.maxValue > 0) {
-                                if (PlayerHomeLogic.scrollToEnd(handSide)) quickScroll.scrollTo(quickScroll.maxValue) else quickScroll.scrollTo(0)
-                            }
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(quickScroll)
-                                    .semantics { isTraversalGroup = true },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val big = Modifier.heightIn(min = PlayerHomeLogic.buttonMinDp(handSide).dp)
-                                val white = playerBarButtonColors()
-                                val stepS = (seekStepMs / 1000L).toInt()
-                                TextButton(
-                                    onClick = { engine.seekBy(-seekStepMs) },
-                                    colors = white,
-                                    modifier = big.semantics { contentDescription = PlayerHudLogic.jumpDescription(seconds = stepS, forward = false) },
-                                ) { Text("-" + seekStepMs / 1000 + " s zurück") }
-                                TextButton(
-                                    onClick = { engine.seekBy(seekStepMs) },
-                                    colors = white,
-                                    modifier = big.semantics { contentDescription = PlayerHudLogic.jumpDescription(seconds = stepS, forward = true) },
-                                ) { Text("+" + seekStepMs / 1000 + " s vor") }
-                                TextButton(onClick = onRotate, colors = white, modifier = big) { Text("Drehen") }
-                                TextButton(onClick = onPopup, colors = white, modifier = big) { Text("Pop-up") }
-                                TextButton(onClick = onPip, colors = white, modifier = big) { Text("Bild-in-Bild") }
-                            }
-                        }
                     }
                 }
             }

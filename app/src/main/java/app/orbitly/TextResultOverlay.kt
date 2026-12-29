@@ -10,11 +10,15 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.view.ActionMode
 import android.view.Gravity
+import android.view.Menu
+import android.view.MenuInflater
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -44,6 +48,13 @@ object TextActions {
         val parts = listOfNotNull(street, zip).distinct()
         return if (parts.isEmpty()) null else parts.joinToString(", ")
     }
+
+    /** Markierter Teil von [text]; ohne Markierung (oder nur Leerraum darin) der ganze Text. */
+    fun selectedPart(text: String, start: Int, end: Int): String {
+        val from = minOf(start, end).coerceIn(0, text.length)
+        val to = maxOf(start, end).coerceIn(0, text.length)
+        return text.substring(from, to).ifBlank { text }
+    }
 }
 
 /** Kleines Fenster über allem, das erkannten oder gesprochenen Text anzeigt und Aktionen dazu anbietet. */
@@ -54,6 +65,13 @@ class TextResultOverlay(
     private val content: String,
 ) {
     private var root: View? = null
+    private var body: TextView? = null
+
+    /** Der markierte Teil, ohne Markierung alles. */
+    private fun chosen(): String {
+        val b = body ?: return content
+        return TextActions.selectedPart(content, b.selectionStart, b.selectionEnd)
+    }
 
     fun show() {
         val metrics = context.resources.displayMetrics
@@ -70,6 +88,7 @@ class TextResultOverlay(
             }
             setPadding(dp(16), dp(16), dp(16), dp(8))
             elevation = dp(8).toFloat()
+            hostsTextSelection = true
         }
 
         val titleView = TextView(context).apply {
@@ -81,25 +100,40 @@ class TextResultOverlay(
         }
         panel.addView(titleView)
 
-        val body = TextView(context).apply {
+        val bodyView = TextView(context).apply {
             text = content
             setTextColor(Color.BLACK)
             textSize = 15f
             setPadding(0, dp(8), 0, dp(8))
+            setTextIsSelectable(true)
         }
-        val scroll = MaxHeightScrollView(context, (metrics.heightPixels * 0.35f).toInt())
-        scroll.addView(body)
+        body = bodyView
+        val scroll = MaxHeightScrollView(context) { (context.resources.displayMetrics.heightPixels * 0.35f).toInt() }
+        scroll.addView(
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    TextView(context).apply {
+                        text = "Lange auf ein Wort drücken, um nur einen Teil zu nehmen. Ohne Markierung gilt der ganze Text."
+                        setTextColor(Color.DKGRAY)
+                        textSize = 13f
+                        setPadding(0, dp(4), 0, 0)
+                    },
+                )
+                addView(bodyView)
+            },
+        )
         panel.addView(scroll)
 
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions.add("Kopieren" to { copy() })
         actions.add("Teilen" to { share() })
-        actions.add("Suchen" to { openUrl("https://www.google.com/search?q=" + Uri.encode(content.take(200))) })
+        actions.add("Suchen" to { search() })
         actions.add(
             "Übersetzen" to {
                 openUrl(
                     "https://translate.google.com/?sl=auto&tl=" + Locale.getDefault().language +
-                        "&op=translate&text=" + Uri.encode(content.take(2000)),
+                        "&op=translate&text=" + Uri.encode(chosen().take(2000)),
                 )
             },
         )
@@ -127,7 +161,11 @@ class TextResultOverlay(
                 },
             )
         }
-        panel.addView(buttons)
+        // Bei großer Schrift oder im Querformat scrollen die Knöpfe, statt unten aus dem Bild zu laufen.
+        panel.addView(
+            MaxHeightScrollView(context) { (context.resources.displayMetrics.heightPixels * 0.35f).toInt() }
+                .apply { addView(buttons) },
+        )
 
         val params = WindowManager.LayoutParams(
             min((metrics.widthPixels * 0.92f).toInt(), dp(480)),
@@ -158,18 +196,25 @@ class TextResultOverlay(
     fun dismiss() {
         root?.let { runCatching { wm.removeView(it) } }
         root = null
+        body = null
+    }
+
+    /** Sucht mit der im Browser eingestellten Suchmaschine. */
+    private fun search() {
+        BrowserSettings.load(context)
+        openUrl(ScreenPickLogic.searchUrl(BrowserSettings.searchTemplate(), chosen()))
     }
 
     private fun copy() {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(title, content))
+        clipboard.setPrimaryClip(ClipData.newPlainText(title, chosen()))
         Toast.makeText(context, "In die Zwischenablage kopiert", Toast.LENGTH_SHORT).show()
     }
 
     private fun share() {
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, content)
+            putExtra(Intent.EXTRA_TEXT, chosen())
         }
         try {
             context.startActivity(Intent.createChooser(send, "Text teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -198,10 +243,21 @@ internal class BackAwarePanel(context: Context) : LinearLayout(context) {
     /** Drehung oder andere Änderung der Anzeige. */
     var onConfigChanged: (() -> Unit)? = null
 
+    /**
+     * Textmarkierung in diesem Fenster zulassen. Ein Fenster ohne Activity kann die Android-Leiste zur Markierung
+     * nicht zeigen, und ohne sie fehlen auch die Anfasser. Deshalb bekommt das Textfeld hier eine leere Leiste;
+     * die Aktionen stehen als Knöpfe im Fenster.
+     */
+    var hostsTextSelection = false
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
     }
+
+    override fun startActionModeForChild(child: View, callback: ActionMode.Callback, type: Int): ActionMode? =
+        super.startActionModeForChild(child, callback, type)
+            ?: if (hostsTextSelection) SelectionOnlyMode(child, callback) else null
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration?) {
         super.onConfigurationChanged(newConfig)
@@ -217,9 +273,36 @@ internal class BackAwarePanel(context: Context) : LinearLayout(context) {
     }
 }
 
-/** ScrollView, die nicht höher wird als der angegebene Wert. */
-private class MaxHeightScrollView(context: Context, private val maxHeightPx: Int) : ScrollView(context) {
+/** Markierung ohne sichtbare Leiste: hält nur den Zustand, den das Textfeld für seine Anfasser braucht. */
+private class SelectionOnlyMode(
+    private val anchor: View,
+    private val callback: ActionMode.Callback,
+) : ActionMode() {
+    private val popup = PopupMenu(anchor.context, anchor)
+    private var finished = false
+
+    override fun finish() {
+        if (finished) return
+        finished = true
+        callback.onDestroyActionMode(this)
+    }
+
+    override fun getMenu(): Menu = popup.menu
+    override fun getMenuInflater(): MenuInflater = popup.menuInflater
+    override fun invalidate() = Unit
+    override fun setTitle(title: CharSequence?) = Unit
+    override fun setTitle(resId: Int) = Unit
+    override fun setSubtitle(subtitle: CharSequence?) = Unit
+    override fun setSubtitle(resId: Int) = Unit
+    override fun setCustomView(view: View?) = Unit
+    override fun getTitle(): CharSequence? = null
+    override fun getSubtitle(): CharSequence? = null
+    override fun getCustomView(): View? = null
+}
+
+/** ScrollView, die nicht höher wird als der angegebene Wert (bei jedem Messen neu gefragt, z. B. nach dem Drehen). */
+internal class MaxHeightScrollView(context: Context, private val maxHeightPx: () -> Int) : ScrollView(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST))
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeightPx(), MeasureSpec.AT_MOST))
     }
 }

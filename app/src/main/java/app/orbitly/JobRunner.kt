@@ -30,8 +30,10 @@ class JobRunner(
     maxParallel: Int = DEFAULT_PARALLEL,
     private val callbackContext: CoroutineContext = EmptyCoroutineContext,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Beim Einreihen gefragt: Dürfen Namen dieser Aufgabe nicht in Benachrichtigungen? Siehe [isDiscreet]. */
+    private val discreet: () -> Boolean = { false },
 ) {
-    private class Handle {
+    private class Handle(val discreet: Boolean) {
         @Volatile var cancelled = false
         @Volatile var job: Job? = null
         @Volatile var outcome: JobOutcome? = null
@@ -51,6 +53,9 @@ class JobRunner(
 
     fun info(id: Long): JobInfo? = state.value.firstOrNull { it.id == id }
 
+    /** Gilt für die ganze Laufzeit der Aufgabe, auch wenn der Modus inzwischen wechselt. Unbekannte zählen vorsichtshalber dazu. */
+    fun isDiscreet(id: Long): Boolean = synchronized(lock) { handles[id]?.discreet ?: true }
+
     /** Fachliches Ergebnis einer beendeten Aufgabe (null, solange sie läuft oder nach [dismiss]). */
     fun result(id: Long): JobOutcome? = synchronized(lock) { handles[id]?.outcome }
 
@@ -64,7 +69,7 @@ class JobRunner(
         work: JobWork,
         onDone: (JobInfo, JobOutcome?) -> Unit = { _, _ -> },
     ): Long {
-        val h = Handle()
+        val h = Handle(discreet())
         val id: Long
         synchronized(lock) {
             id = nextId++
@@ -167,7 +172,10 @@ class JobRunner(
 
         /** Die App-weite Instanz: Arbeit im IO-Pool, Rückmeldungen im Hauptthread. */
         val shared: JobRunner by lazy {
-            JobRunner(CoroutineScope(SupervisorJob() + Dispatchers.IO), DEFAULT_PARALLEL, Dispatchers.Main)
+            JobRunner(
+                CoroutineScope(SupervisorJob() + Dispatchers.IO), DEFAULT_PARALLEL, Dispatchers.Main,
+                discreet = { PrivateMode.active },
+            )
         }
     }
 }

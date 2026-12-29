@@ -89,7 +89,9 @@ class FlowMenuEditTest {
 
     @Test
     fun kurzbeschriftung() {
-        assertEquals("Screenshot", FlowMenuModel.shortLabel(GestureAction.SCREENSHOT_FULL))
+        assertEquals("Bild ganz", FlowMenuModel.shortLabel(GestureAction.SCREENSHOT_FULL))
+        assertEquals("Bereich", FlowMenuModel.shortLabel(GestureAction.SCREENSHOT_CROP))
+        assertEquals("Langes Bild", FlowMenuModel.shortLabel(GestureAction.SCREENSHOT_LONG))
         assertEquals("Übersicht", FlowMenuModel.shortLabel(GestureAction.RECENTS))
     }
 }
@@ -115,10 +117,29 @@ class FlowMenuR3Test {
         for (a in GestureAction.entries.filter { it != GestureAction.NONE }) {
             assertTrue(FlowMenuModel.bubbleText(a, true).isNotEmpty())
             assertTrue(FlowMenuModel.bubbleText(a, false).isNotEmpty())
-            assertEquals(1, FlowMenuModel.bubbleText(a, false).length)
+            assertEquals(2, FlowMenuModel.bubbleText(a, false).length)
         }
-        assertEquals("S", FlowMenuModel.bubbleText(GestureAction.SCREENSHOT_FULL, false))
-        assertEquals("Screenshot", FlowMenuModel.bubbleText(GestureAction.SCREENSHOT_FULL, true))
+        assertEquals("Bg", FlowMenuModel.bubbleText(GestureAction.SCREENSHOT_FULL, false))
+        assertEquals("Bild ganz", FlowMenuModel.bubbleText(GestureAction.SCREENSHOT_FULL, true))
+    }
+
+    @Test
+    fun alleNamenUndKuerzelSindEindeutig() {
+        // Ohne Rücksicht auf Groß- und Kleinschreibung, sonst wären zwei Kugeln kaum zu unterscheiden.
+        for (labels in listOf(true, false)) {
+            val doppelt = GestureAction.entries
+                .groupBy { FlowMenuModel.bubbleText(it, labels).lowercase() }
+                .filterValues { it.size > 1 }
+            assertTrue("Beschriftung $labels, doppelt: $doppelt", doppelt.isEmpty())
+        }
+        assertTrue(GestureAction.entries.all { FlowMenuModel.shortLabel(it).length <= 18 })
+    }
+
+    @Test
+    fun gespeicherteMenuesBleibenGueltig() {
+        val alt = "TEXT_PICKER,SCREENSHOT_FULL,SCREENSHOT_CROP,OPEN_CLIPBOARD,TOGGLE_WINDOW,HOME"
+        assertEquals(FlowMenuModel.defaults, FlowMenuModel.parseActions(alt))
+        assertEquals(alt, FlowMenuModel.serializeActions(FlowMenuModel.defaults))
     }
 
     @Test

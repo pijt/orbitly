@@ -104,6 +104,8 @@ object BrowserSettings {
 
     fun updateLastDownloadDir(value: String) {
         val clean = DownloadTargetLogic.cleanDir(value) ?: return
+        // Im Privat-Modus gewählte Ordner nicht für später merken.
+        if (PrivateMode.active) return
         lastDownloadDir = clean
         prefs?.edit()?.putString("download_last_dir", clean)?.apply()
     }

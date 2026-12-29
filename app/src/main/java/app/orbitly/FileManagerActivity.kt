@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -74,6 +75,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -89,17 +91,49 @@ import android.content.SharedPreferences
 
 /** Dateimanager: lokal, über Shizuku und über Netzwerkverbindungen (FTP, WebDAV). */
 class FileManagerActivity : ComponentActivity() {
+    /** Von außen gewünschter Ordner, noch ungeprüft; "" = Angabe nicht auflösbar, null = kein Wunsch. */
+    private var folderRequest by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppSettings.load(this)
         FileClipboard.init(applicationContext)
+        // Nach einer Neuerstellung (z. B. Drehen) nicht noch einmal springen
+        if (savedInstanceState == null) folderRequest = requestedFolder(intent)
         setContent {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    FileManagerScreen(onClose = { finish() })
+                    FileManagerScreen(
+                        onClose = { finish() },
+                        folderRequest = folderRequest,
+                        onFolderRequestTaken = { folderRequest = null },
+                    )
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedFolder(intent)?.let { folderRequest = it }
+    }
+
+    private fun requestedFolder(i: Intent?): String? {
+        if (i == null) return null
+        return try {
+            if (i.hasExtra(EXTRA_OPEN_FOLDER)) return i.getStringExtra(EXTRA_OPEN_FOLDER).orEmpty()
+            if (i.action != Intent.ACTION_VIEW) return null
+            val u = i.data ?: return ""
+            FileOpenFolderLogic.pathFromUri(u.scheme, u.authority, u.path, u.pathSegments.orEmpty(), LocalFiles.root).orEmpty()
+        } catch (e: RuntimeException) {
+            "" // fremder Intent mit unlesbaren Extras
+        }
+    }
+
+    companion object {
+        /** String: absoluter Pfad des Ordners, der gezeigt werden soll. Wird geprüft ([FileOpenFolderLogic.resolve]). */
+        const val EXTRA_OPEN_FOLDER = "app.orbitly.extra.OPEN_FOLDER"
     }
 }
 
@@ -213,8 +247,11 @@ private sealed interface FileDialog {
     data object Search : FileDialog
     data object Trash : FileDialog
     data object Net : FileDialog
-    data class Extract(val item: FileItem) : FileDialog
-    data class ArchiveContents(val item: FileItem) : FileDialog
+    /** [dir] = Ordner, in den entpackt wird. */
+    data class Extract(val item: FileItem, val dir: String) : FileDialog
+    data class ArchiveContents(val item: FileItem, val dir: String) : FileDialog
+    /** Archiv vom Server: erst fragen, wohin auf dem Gerät entpackt wird. */
+    data class ExtractTarget(val item: FileItem) : FileDialog
     data class PickTarget(val items: List<FileItem>, val move: Boolean) : FileDialog
     data class RenameBookmark(val path: String, val label: String) : FileDialog
     data object Recent : FileDialog
@@ -231,9 +268,39 @@ private class ConflictRequest(
 
 private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
-private fun openFile(context: Context, path: String) {
-    FmRecents.record(context, path)
-    openVia(context, path, chooser = false)
+/** Bilder bzw. Medien (Video und Audio) aus [shown], zu denen [path] gehört, in angezeigter Reihenfolge; sonst leer. */
+private fun openGroup(shown: List<FileItem>, path: String): List<FileItem> {
+    fun kindOf(name: String) = when (val k = OpenType.classify(mimeOf(File(name)), name)) {
+        OpenType.Kind.AUDIO -> OpenType.Kind.VIDEO
+        else -> k
+    }
+    val kind = kindOf(File(path).name)
+    if (kind != OpenType.Kind.IMAGE && kind != OpenType.Kind.VIDEO) return emptyList()
+    return shown.filter { !it.isDir && kindOf(it.name) == kind }
+}
+
+/** Öffnet [path] und übergibt die Nachbarn aus [shown] (Einträge desselben Ordners) zum Weiterblättern. */
+private suspend fun openWithNeighbours(context: Context, path: String, shown: List<FileItem>) {
+    try {
+        val file = File(path)
+        var index = 0
+        var uri: Uri? = null
+        val uris = withContext(Dispatchers.IO) {
+            val tapped = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            uri = tapped
+            val group = openGroup(shown, path)
+            index = group.indexOfFirst { it.path == path }
+            if (group.size < 2 || index < 0) return@withContext emptyList<Uri>()
+            // Nur den Ordner auflösen und die Namen anhängen: FileProvider je Datei zu fragen dauert bei Tausenden Sekunden
+            val dir = FileProvider.getUriForFile(context, "${context.packageName}.files", file.parentFile ?: return@withContext emptyList<Uri>())
+            group.mapIndexed { i, f -> if (i == index) tapped else dir.buildUpon().appendPath(f.name).build() }
+        }
+        OpenWith.open(context, uri ?: return, mimeOf(file), chooser = false, siblings = uris, index = index.coerceAtLeast(0))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        toast(context, "Die Datei lässt sich nicht öffnen. Vielleicht wurde sie verschoben oder gelöscht.")
+    }
 }
 
 /** Öffnet über [OpenWith]: chooser=false = interner Player/Betrachter bzw. gemerkte App, true = „Öffnen mit“. */
@@ -299,7 +366,7 @@ private fun openEditor(context: Context, path: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FileManagerScreen(onClose: () -> Unit) {
+private fun FileManagerScreen(onClose: () -> Unit, folderRequest: String?, onFolderRequestTaken: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val netStore = remember { NetConnectionStore(context) }
@@ -388,6 +455,14 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     var conflict by remember { mutableStateOf<ConflictRequest?>(null) }
     var undo by remember { mutableStateOf<List<UndoEntry>>(emptyList()) }
     var netClip by remember { mutableStateOf<NetClip?>(null) }
+    // Netzwerkdatei wird zum Öffnen geladen; der Zähler macht einen abgebrochenen, noch auslaufenden Versuch wirkungslos
+    var netLoading by remember { mutableStateOf<OpProgress?>(null) }
+    var netAsk by remember { mutableStateOf<FileItem?>(null) }
+    var netJob by remember { mutableStateOf<Job?>(null) }
+    var netAttempt by remember { mutableIntStateOf(0) }
+    // Suchtreffer: Datei, zu der die Liste rollt und die hervorgehoben bleibt, bis ein anderer Ort geöffnet wird
+    var searchHit by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var notifAsked by rememberSaveable { mutableStateOf(false) }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -411,6 +486,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
     val navRoot = if (local) (StorageLogic.volumeFor(path, volumes.map { it.path }) ?: source.root) else source.root
 
     fun navigate(target: String) {
+        searchHit = null
         // Android/data und Android/obb sind nur über Shizuku lesbar (wenn verfügbar)
         val viaShizuku = local && (StorageRoots.sourceForPath(target) === ShizukuFiles ||
             StorageLogic.needsShizukuOnDevice(target, android.os.Build.VERSION.SDK_INT))
@@ -425,6 +501,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         }
     }
     fun setShizuku(on: Boolean) {
+        searchHit = null
         tabs = tabs.toMutableList().also {
             it[current] = FmTab(on, if (on) ShizukuFiles.root else LocalFiles.root)
         }
@@ -432,9 +509,45 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         closeHome()
     }
     fun openRoot(root: StorageRoot) {
+        searchHit = null
         tabs = tabs.toMutableList().also { it[current] = FmTab(root.viaShizuku, root.path) }
         selected = emptySet()
         closeHome()
+    }
+    // Von außen übergebener Ordner: merken, bis der Dateizugriff da ist (vorher lässt sich nichts prüfen), dann streng prüfen
+    LaunchedEffect(folderRequest) {
+        if (folderRequest != null) { pendingFolder = folderRequest; onFolderRequestTaken() }
+    }
+    LaunchedEffect(pendingFolder, reload) {
+        val raw = pendingFolder ?: return@LaunchedEffect
+        if (!FileSettings.allFilesAccess()) {
+            if (!local) setShizuku(false) // dort steht, wie man den Zugriff erlaubt
+            return@LaunchedEffect
+        }
+        val dir = withContext(Dispatchers.IO) {
+            runCatching {
+                FileOpenFolderLogic.resolve(
+                    raw = raw,
+                    volumes = StorageRoots.volumes(context).map { it.path },
+                    privateActive = PrivateMode.active,
+                    canonical = { File(it).canonicalPath },
+                    names = { File(it).list()?.toList() },
+                    isDir = { File(it).isDirectory },
+                    hidden = { p ->
+                        HideRules.isHiddenPath(p) ||
+                            PrivateAreas.all().any { PrivateLogic.inside(p.lowercase(), it.lowercase()) }
+                    },
+                )
+            }.getOrNull()
+        }
+        pendingFolder = null
+        if (dir != null) {
+            dialog = null
+            openRoot(StorageRoot(File(dir).name, dir, RootKind.SCHNELLZUGRIFF))
+        } else {
+            // Immer derselbe Text: er darf nicht verraten, ob es den Ordner gibt
+            note("Der Ordner lässt sich nicht öffnen. Vielleicht wurde er verschoben oder gelöscht.")
+        }
     }
     // Verlauf je Reiter (Zurück/Vor, nur lokal) und Scroll-Position je Ordner; Ordner als „zuletzt besucht“ merken
     var navHist by remember { mutableStateOf<Map<Int, FileNavHistory>>(emptyMap()) }
@@ -471,8 +584,19 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         selected = emptySet()
         dialog = null
         if (!now) FilePrivateStore.clearHistory(context)
+        netAttempt++
+        netJob?.cancel()
+        netLoading = null
+        netAsk = null
         reload++
         FileSettings.notifyChanged()
+    }
+    // Geladene Netzwerkdateien aufräumen; Kopien aus dem Privat-Modus verschwinden mit dessen Ende
+    LaunchedEffect(privateOn) {
+        withContext(Dispatchers.IO) {
+            if (!PrivateMode.active) File(context.cacheDir, FileNetOpenCache.DIR_PRIVATE).deleteRecursively()
+            FileNetOpenCache.prune(File(context.cacheDir, FileNetOpenCache.DIR), 0L, System.currentTimeMillis())
+        }
     }
     val allowed = when {
         netMode -> true
@@ -976,9 +1100,8 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         }
     }
 
-    /** Entpackt [item] in den Unterordner (intoFolder) oder direkt in den aktuellen Ordner; Konflikte per Dialog. */
-    fun startExtract(item: FileItem, intoFolder: Boolean, names: Set<String>? = null) {
-        val dir = path
+    /** Entpackt [item] in einen Unterordner von [dir] (intoFolder) oder direkt in [dir]; Konflikte per Dialog. */
+    fun startExtract(item: FileItem, dir: String, intoFolder: Boolean, names: Set<String>? = null) {
         val resolver = ConflictResolver { c ->
             val answer = CompletableDeferred<Pair<ConflictChoice, Boolean>?>()
             conflict = ConflictRequest(c, answer)
@@ -993,7 +1116,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             File(dir)
         }
         val activity = context as? android.app.Activity
-        runJob("Entpacken", "Entpackt") {
+        runJob("Entpacken", if (dir == path) "Entpackt" else "Nach „${File(dir).name}“ entpackt") {
             FileJobs.extract(
                 File(item.path), target, names,
                 onConflict = { f ->
@@ -1020,13 +1143,95 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         else runOp("Löschen", "Gelöscht") { FileOps.deletePermanently(source, list.map { it.path }) }
     }
 
+    /** Öffnet eine lokale Datei; [shown] = Einträge ihres Ordners zum Weiterblättern. Archive führen zum Entpacken. */
+    fun openLocal(filePath: String, shown: List<FileItem> = emptyList()) {
+        FmRecents.record(context, filePath)
+        val f = File(filePath)
+        if (FmLogic.isArchive(f.name)) {
+            dialog = FileDialog.Extract(FileItem(f.name, filePath, false, 0L, 0L), f.parent ?: path)
+        } else {
+            scope.launch { openWithNeighbours(context, filePath, shown) }
+        }
+    }
+
+    /** Lädt eine Netzwerkdatei in den Zwischenspeicher und öffnet die Kopie; [confirmed] = Größe wurde bestätigt. */
+    fun openRemote(item: FileItem, confirmed: Boolean = false) {
+        val netId = tab.netId ?: return
+        netJob?.cancel()
+        netAttempt++
+        val attempt = netAttempt
+        netJob = scope.launch {
+            try {
+                val root = File(context.cacheDir, if (PrivateMode.active) FileNetOpenCache.DIR_PRIVATE else FileNetOpenCache.DIR)
+                val conn = withContext(Dispatchers.IO) { netStore.get(netId) }
+                if (conn == null) {
+                    note("Diese Verbindung gibt es nicht mehr. Bitte unter „Netzwerk“ neu anlegen.")
+                    return@launch
+                }
+                val known = withContext(Dispatchers.IO) { FileNetOpenCache.cached(root, conn, item, System.currentTimeMillis()) }
+                if (known == null && !confirmed && FileNetOpenCache.needsQuestion(item.size)) {
+                    netAsk = item
+                    return@launch
+                }
+                val file = known ?: run {
+                    netLoading = OpProgress(0L, item.size, item.name, 0, 0)
+                    withContext(Dispatchers.IO) {
+                        FileNetOpenCache.prune(root, item.size, System.currentTimeMillis())
+                        val meter = SpeedMeter()
+                        var last = 0L
+                        FileNetOpenCache.fetch(root, conn, item, System.currentTimeMillis()) { part ->
+                            NetFileSources.download(
+                                conn, item.path, part,
+                                progress = { done, total ->
+                                    if (!confirmed && FileNetOpenCache.needsQuestion(maxOf(done, total))) {
+                                        throw FileNetOpenCache.TooBigUnasked(total)
+                                    }
+                                    val now = System.currentTimeMillis()
+                                    if (now - last >= 200L) {
+                                        last = now
+                                        val speed = meter.update(done)
+                                        if (netAttempt == attempt) {
+                                            netLoading = OpProgress(done, if (total > 0L) total else item.size, item.name, 0, 0, speed)
+                                        }
+                                    }
+                                },
+                                isCancelled = { !isActive },
+                                password = netStore.password(netId).orEmpty(),
+                            )
+                        }
+                    }
+                }
+                if (netAttempt != attempt) return@launch
+                netLoading = null
+                // App inzwischen im Hintergrund: Android verwirft den Start dann stillschweigend, also bis zur Rückkehr warten
+                (context as? ComponentActivity)?.lifecycle?.withResumed { }
+                if (FmLogic.isArchive(file.name)) {
+                    dialog = FileDialog.ExtractTarget(FileItem(file.name, file.path, false, file.length(), 0L))
+                } else {
+                    if (OpenType.classify(mimeOf(file), file.name) == OpenType.Kind.TEXT) {
+                        toast(context, "Kopie vom Server: Änderungen lassen sich hier nicht speichern.")
+                    }
+                    openWithNeighbours(context, file.path, emptyList())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FileNetOpenCache.TooBigUnasked) {
+                if (netAttempt == attempt) netAsk = item.copy(size = e.size)
+            } catch (e: Exception) {
+                if (netAttempt == attempt) note("„${item.name}“ lässt sich nicht öffnen. ${JobErrorText.network(e)}")
+            } finally {
+                if (netAttempt == attempt) netLoading = null
+            }
+        }
+    }
+
     val actions = FmItemActions(
         onOpen = { item ->
             when {
                 item.isDir -> navigate(item.path)
-                local -> openFile(context, item.path)
+                local -> openLocal(item.path, items)
                 shizukuMode -> note("Zum Öffnen die Datei zuerst über „⋮“ nach Download/Orbitly kopieren.")
-                else -> note("Zum Öffnen die Datei zuerst kopieren und unter „Lokal“ einfügen.")
+                else -> openRemote(item)
             }
         },
         onCopy = { list ->
@@ -1061,7 +1266,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         }) else null,
         onProperties = if (local || shizukuMode) ({ dialog = FileDialog.Props(it) }) else null,
         onZip = if (local) ({ dialog = FileDialog.Pack(it) }) else null,
-        onExtract = if (local) ({ item -> dialog = FileDialog.Extract(item) }) else null,
+        onExtract = if (local) ({ item -> dialog = FileDialog.Extract(item, path) }) else null,
         onOpenWith = if (local) ({ item -> openVia(context, item.path, chooser = true) }) else null,
         onShare = if (local) ({ list -> shareFiles(context, list) }) else null,
         canEdit = { !it.isDir && isMedia(it.name) },
@@ -1148,7 +1353,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         if (showTabs) FmTabBar(
             tabs = tabs,
             current = current,
-            onSelect = { current = it; selected = emptySet(); closeHome() },
+            onSelect = { current = it; selected = emptySet(); searchHit = null; closeHome() },
             onClose = { i ->
                 val newCurrent = FileManagerStateLogic.currentAfterClose(current, i, tabs.size)
                 navHist = FileNavLogic.histories(navHist, i)
@@ -1320,7 +1525,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         if (homeOpen && local) {
             FileHome(
                 onOpenFolder = { openRoot(it) },
-                onOpenFile = { openFile(context, it) },
+                onOpenFile = { openLocal(it) },
                 onOpenFileFolder = { navigate(File(it).parent ?: it) },
                 modifier = Modifier.weight(1f),
             )
@@ -1429,6 +1634,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 onSelectionChange = { selected = it },
                 extraInfo = { f -> if (sort.key == FmSortKey.SIMILARITY || (chainOn && chain.any { it.key == FmSortKey.SIMILARITY })) FmSortExt.similarityText(extScores[f.path]) else null },
                 footer = footer,
+                highlight = searchHit,
             )
         }
 
@@ -1528,6 +1734,31 @@ private fun FileManagerScreen(onClose: () -> Unit) {
                 conflict?.answer?.complete(null)
                 FileOpTracker.cancel()
             },
+        )
+    }
+    netLoading?.let { p ->
+        OpProgressDialog(
+            title = "Datei wird geladen",
+            progress = p,
+            onCancel = {
+                netAttempt++
+                netJob?.cancel()
+                netLoading = null
+            },
+        )
+    }
+    netAsk?.let { item ->
+        AlertDialog(
+            onDismissRequest = { netAsk = null },
+            title = { Text("Große Datei laden?") },
+            text = {
+                Text(
+                    (if (item.size > 0L) "„${item.name}“ ist ${ProgressFormat.bytes(item.size)} groß" else "„${item.name}“ ist groß") +
+                        " und wird zum Öffnen erst vollständig geladen. Das kann dauern und mobile Daten verbrauchen.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { netAsk = null; openRemote(item, confirmed = true) }) { Text("Laden") } },
+            dismissButton = { TextButton(onClick = { netAsk = null }) { Text("Abbrechen") } },
         )
     }
     conflict?.let { req ->
@@ -1718,6 +1949,12 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             onOpen = { item ->
                 dialog = null
                 navigate(if (item.isDir) item.path else item.path.substringBeforeLast('/').ifEmpty { "/" })
+                if (!item.isDir) {
+                    searchHit = item.path
+                    if (!showHidden && item.name.startsWith(".")) {
+                        note("„${item.name}“ ist eine versteckte Datei.", "Zeigen") { if (!FileSettings.showHidden(context)) FileSettings.toggleHidden(context) }
+                    }
+                }
             },
             onDismiss = { dialog = null },
         )
@@ -1766,12 +2003,14 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             text = {
                 Column {
                     Text(d.item.name)
-                    TextButton(onClick = { dialog = null; startExtract(d.item, true) }) {
+                    TextButton(onClick = { dialog = null; startExtract(d.item, d.dir, true) }) {
                         Text("In Ordner „${FileManagerStateLogic.extractFolderName(d.item.name)}“")
                     }
-                    TextButton(onClick = { dialog = null; startExtract(d.item, false) }) { Text("In aktuellen Ordner") }
+                    TextButton(onClick = { dialog = null; startExtract(d.item, d.dir, false) }) {
+                        Text(if (d.dir == path) "In aktuellen Ordner" else "Direkt in „${File(d.dir).name}“")
+                    }
                     if (!d.item.name.endsWith(".gz", true) || d.item.name.endsWith(".tar.gz", true)) {
-                        TextButton(onClick = { dialog = FileDialog.ArchiveContents(d.item) }) { Text("Inhalt wählen…") }
+                        TextButton(onClick = { dialog = FileDialog.ArchiveContents(d.item, d.dir) }) { Text("Inhalt wählen…") }
                     }
                 }
             },
@@ -1781,9 +2020,26 @@ private fun FileManagerScreen(onClose: () -> Unit) {
         )
         is FileDialog.ArchiveContents -> ArchiveContentsDialog(
             archive = File(d.item.path),
-            onExtract = { names -> dialog = null; startExtract(d.item, true, names) },
+            onExtract = { names -> dialog = null; startExtract(d.item, d.dir, true, names) },
             onDismiss = { dialog = null },
         )
+        is FileDialog.ExtractTarget -> {
+            val pickPlaces by produceState<List<FmPlace>>(emptyList()) {
+                value = withContext(Dispatchers.IO) {
+                    StorageRoots.all(context)
+                        .filter { it.kind != RootKind.PAPIERKORB && it.kind != RootKind.SHIZUKU }
+                        .map { FmPlace(it.label, it.path) }
+                }
+            }
+            FmFolderPicker(
+                source = LocalFiles,
+                startPath = StorageRoots.startPath(context) ?: LocalFiles.root,
+                places = pickPlaces,
+                title = "Wohin entpacken?",
+                onPick = { dest -> dialog = FileDialog.Extract(d.item, dest) },
+                onDismiss = { dialog = null },
+            )
+        }
         is FileDialog.PickTarget -> {
             val pickPlaces by produceState<List<FmPlace>>(emptyList()) {
                 value = withContext(Dispatchers.IO) {
@@ -1808,7 +2064,7 @@ private fun FileManagerScreen(onClose: () -> Unit) {
             )
         }
         FileDialog.Recent -> FmRecentDialog(
-            onOpenFile = { p -> dialog = null; openFile(context, p) },
+            onOpenFile = { p -> dialog = null; openLocal(p) },
             onOpenFolder = { p -> dialog = null; navigate(File(p).parent ?: p) },
             onDismiss = { dialog = null },
         )

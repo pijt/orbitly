@@ -26,10 +26,12 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.Lifecycle
@@ -43,6 +45,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -95,6 +98,12 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         private const val CHANNEL_ID = "overlay"
         private const val NOTIFICATION_ID = 1
 
+        /** Text-Auswahl: so lange darf das Lesen über die Bedienungshilfe höchstens dauern. */
+        private const val READ_SCREEN_LIMIT_MS = 3000L
+        private const val READ_SCREEN_ATTEMPTS = 3
+        private const val READ_SCREEN_PAUSE_MS = 250L
+        private const val KEY_OCR_HINT_SHOWN = "textpicker_ocr_hint_shown"
+
         @Volatile
         var instance: OverlayService? = null
             private set
@@ -116,9 +125,10 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     /** Ein offenes Hauptfenster samt eigenem Zustand (hinterstes zuerst, wie WindowFrame.registry). */
     private class Win(
         val frame: WindowFrame,
-        val params: WindowManager.LayoutParams,
+        val pane: WindowPaneR18,
     ) {
         var fullscreen by mutableStateOf(false)
+        var insets by mutableStateOf(PaddingValues(0.dp))
     }
 
     private val windows = mutableListOf<Win>()
@@ -342,22 +352,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             params.y = FlowDock.clampY(params.y, h, dm.heightPixels)
             runCatching { wm.updateViewLayout(v, params) }
         }
-        windows.toList().forEach { w ->
-            val p = w.params
-            if (w.frame.fullscreen) {
-                p.width = dm.widthPixels
-                p.height = dm.heightPixels
-                runCatching { wm.updateViewLayout(w.frame, p) }
-                return@forEach
-            }
-            val ww = if (p.width > 0) min(p.width, dm.widthPixels) else p.width
-            val wh = if (p.height > 0) min(p.height, dm.heightPixels) else p.height
-            p.width = ww
-            p.height = wh
-            p.x = p.x.coerceIn(0, max(0, dm.widthPixels - (if (ww > 0) ww else 0)))
-            p.y = p.y.coerceIn(0, max(0, dm.heightPixels - (if (wh > 0) wh else 0)))
-            runCatching { wm.updateViewLayout(w.frame, p) }
-        }
+        windows.toList().forEach { it.frame.refit() }
     }
 
     /** „Bei Tastatur ausblenden“: prüft regelmäßig, ob ein Tastaturfenster offen ist (Bedienungshilfe nötig). */
@@ -473,7 +468,8 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         }
         override fun hideForCapture(hide: Boolean) = setHiddenForCapture(hide)
         override fun realScreenSize() = this@OverlayService.realScreenSize()
-        override fun captureOrExplain() = this@OverlayService.captureOrExplain()
+        override fun captureOrExplain(boundsMatter: Boolean, resume: () -> Unit) =
+            this@OverlayService.captureOrExplain(boundsMatter, resume)
         override fun vibrateRegionReady() = vibrateButton()
     }
 
@@ -718,7 +714,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 }
             }
             GestureAction.BURST_SCREENSHOT -> {
-                if (captureOrExplain() != null && !BurstScreenshot.start(
+                if (captureOrExplain { perform(action) } != null && !BurstScreenshot.start(
                         context = this,
                         count = RecordingSettings.burstCount,
                         intervalMs = RecordingSettings.burstIntervalMs,
@@ -751,12 +747,12 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
      * neueste Bild vom CaptureService. Das Ausblenden löst ein neues Bild aus.
      */
     private fun takeScreenshot(crop: Boolean) {
-        val capture = captureOrExplain() ?: return
+        val capture = captureOrExplain { takeScreenshot(crop) } ?: return
         ScreenshotStore.watermarkPackage = FloatAccessibilityService.instance?.lastApp
         hiddenForCapture = true
         applyVisibility()
         handler.postDelayed({
-            val bitmap = capture.grab()
+            val bitmap = runCatching { capture.grab() }.getOrNull()
             hiddenForCapture = false
             applyVisibility()
             if (bitmap == null) {
@@ -781,31 +777,44 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         override fun captureReady() = CaptureService.instance?.isRecording == false
         override fun grab(): Bitmap? = CaptureService.instance?.grab()
         override fun hideButton(hide: Boolean) = setHiddenForCapture(hide)
-        override fun requestCapture() {
-            captureOrExplain()
+        override fun requestCapture(resume: () -> Unit) {
+            captureOrExplain(boundsMatter = true, resume = resume)
         }
         override fun ocrWholeScreen() = ocrTextPicker()
     }
 
     private var picker: TextPickerOverlay? = null
 
-    /** Liest den Text über die Bedienungshilfe; findet sie nichts, wird per Texterkennung gelesen. */
+    /**
+     * Liest den Text über die Bedienungshilfe. Fehlt sie, findet sie nichts oder antwortet die App nicht rechtzeitig,
+     * wird per Texterkennung gelesen.
+     */
     private fun startTextPicker() {
         val a11y = FloatAccessibilityService.instance
         if (a11y == null) {
-            Toast.makeText(this, "Für die Text-Auswahl die Bedienungshilfe von Orbitly einschalten (Einstellungen, Berechtigungen).", Toast.LENGTH_LONG).show()
+            ocrTextPicker(withoutAccessibility = true)
             return
         }
         if (readingScreen) return
         readingScreen = true
+        val done = AtomicBoolean(false)
+        // Genau einmal weiter: mit dem Ergebnis oder nach Ablauf der Zeit. Eine späte Antwort zählt nicht mehr.
+        fun proceed(boxes: List<PickBox>) {
+            if (!done.compareAndSet(false, true)) return
+            readingScreen = false
+            if (destroyed) return
+            if (boxes.isEmpty()) ocrTextPicker() else openPicker(boxes)
+        }
+        handler.postDelayed({ proceed(emptyList()) }, READ_SCREEN_LIMIT_MS)
         // Nicht auf dem Hauptthread: Eine App, die nicht antwortet, würde sonst den Button blockieren.
         Thread {
-            val boxes = runCatching { a11y.readScreenText() }.getOrDefault(emptyList())
-            handler.post {
-                readingScreen = false
-                if (destroyed) return@post
-                if (boxes.isEmpty()) ocrTextPicker() else openPicker(boxes)
-            }
+            val boxes = ScreenPickLogic.readUntilFound(
+                attempts = READ_SCREEN_ATTEMPTS,
+                stopped = { done.get() },
+                pause = { Thread.sleep(READ_SCREEN_PAUSE_MS) },
+                read = { runCatching { a11y.readScreenText() }.getOrDefault(emptyList()) },
+            )
+            handler.post { proceed(boxes) }
         }.start()
     }
 
@@ -821,12 +830,14 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     }
 
     /** Texterkennung auf einem Bildschirmfoto. Braucht die Bildschirmaufnahme-Erlaubnis. */
-    private fun ocrTextPicker() {
-        val capture = captureOrExplain() ?: return
+    private fun ocrTextPicker(withoutAccessibility: Boolean = false) {
+        val capture = captureOrExplain { ocrTextPicker(withoutAccessibility) } ?: return
+        // Eine noch offene Auswahl läge sonst mit im Bild.
+        picker?.dismiss()
         hiddenForCapture = true
         applyVisibility()
         handler.postDelayed({
-            val bitmap = capture.grab()
+            val bitmap = runCatching { capture.grab() }.getOrNull()
             hiddenForCapture = false
             applyVisibility()
             if (bitmap == null) {
@@ -838,27 +849,52 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             // Bildpunkte → Bildschirmpunkte, deshalb Bildschirm durch Bild.
             ScreenText.recognize(bitmap, OcrGeometry.scale(winW, bitmap.width), OcrGeometry.scale(winH, bitmap.height)) {
                 bitmap.recycle()
-                if (!destroyed) openPicker(it)
+                if (destroyed) return@recognize
+                openPicker(it)
+                // Erst jetzt, sonst stünde der Hinweis mit im Bildschirmfoto.
+                if (withoutAccessibility && it.isNotEmpty()) hintOcrOnce()
             }
         }, 300)
     }
 
-    private fun realScreenSize(): Pair<Int, Int> = ScreenPickWindow.screenSize(wm)
-
-    private fun requestCapturePermission() {
+    /** Einmaliger Hinweis, dass die Text-Auswahl mit Bedienungshilfe genauer ist. */
+    private fun hintOcrOnce() {
+        val prefs = getSharedPreferences(PREFS_FILE, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_OCR_HINT_SHOWN, false)) return
+        prefs.edit().putBoolean(KEY_OCR_HINT_SHOWN, true).apply()
         Toast.makeText(
             this,
-            "Dafür braucht Orbitly die Erlaubnis zur Bildschirmaufnahme. Bitte erlauben und danach nochmal versuchen.",
+            "Text aus dem Bild erkannt. Genauer geht es mit der Bedienungshilfe von Orbitly (Einstellungen, Berechtigungen).",
             Toast.LENGTH_LONG,
         ).show()
-        startActivity(Intent(this, CaptureRequestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** Aufnahme-Dienst für ein Bildschirmfoto; fehlt er oder läuft eine Videoaufnahme, kommt ein Hinweis und null. */
-    internal fun captureOrExplain(): CaptureService? {
+    private fun realScreenSize(): Pair<Int, Int> = ScreenPickWindow.screenSize(wm)
+
+    /** Fragt nach der Erlaubnis; [resume] läuft danach von selbst, sobald das erste Bild da ist. */
+    private fun requestCapturePermission(boundsMatter: Boolean = false, resume: (() -> Unit)? = null) {
+        val id = ScreenPickResume.remember(
+            context = this,
+            screen = if (boundsMatter) realScreenSize() else null,
+            action = resume,
+        )
+        startActivity(
+            Intent(this, CaptureRequestActivity::class.java)
+                .putExtra(CaptureRequestActivity.EXTRA_RESUME_ID, id)
+                // Eigene Aufgabe: Sonst käme ein offenes Orbitly-Fenster mit nach vorn und stünde danach im Bild.
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
+    }
+
+    /**
+     * Aufnahme-Dienst für ein Bildschirmfoto; fehlt er oder läuft eine Videoaufnahme, kommt ein Hinweis und null.
+     * Fehlt nur die Erlaubnis, wird [resume] gemerkt und nach dem Erlauben ausgeführt. [boundsMatter]: Die Aktion
+     * gehört zu einer Stelle auf dem Bildschirm und verfällt, wenn inzwischen gedreht wurde.
+     */
+    internal fun captureOrExplain(boundsMatter: Boolean = false, resume: (() -> Unit)? = null): CaptureService? {
         val capture = CaptureService.instance
         if (capture == null) {
-            requestCapturePermission()
+            requestCapturePermission(boundsMatter, resume)
             return null
         }
         if (capture.isRecording) {
@@ -880,57 +916,58 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
 
     /** Scrollt automatisch durch die aktuelle Seite und setzt die Bilder zusammen. Braucht die Bedienungshilfe. */
     private fun takeLongScreenshot() {
-        val capture = captureOrExplain() ?: return
         val a11y = FloatAccessibilityService.instance
         if (a11y == null) {
             Toast.makeText(this, "Für lange Screenshots die Bedienungshilfe von Orbitly einschalten (Einstellungen, Berechtigungen).", Toast.LENGTH_LONG).show()
             return
         }
+        // Erst nach der Prüfung oben: sonst fragt Android umsonst nach der Aufnahme-Erlaubnis.
+        val capture = captureOrExplain { takeLongScreenshot() } ?: return
         ScreenshotStore.watermarkPackage = a11y.lastApp
-        hiddenForCapture = true
-        applyVisibility()
-        handler.postDelayed({
-            LongScreenshot(this, capture, a11y, handler) { bitmap ->
-                hiddenForCapture = false
-                applyVisibility()
-                if (bitmap == null) {
-                    Toast.makeText(this, "Der lange Screenshot hat nicht geklappt, bitte nochmal versuchen", Toast.LENGTH_SHORT).show()
-                } else {
-                    // Speichern kann bei großen Bildern Sekunden dauern, deshalb nicht auf dem Hauptthread.
-                    Thread {
-                        val uri = ScreenshotStore.save(this, bitmap)
-                        bitmap.recycle()
-                        handler.post {
-                            Toast.makeText(
-                                this,
-                                if (uri != null) "Langer Screenshot gespeichert in Bilder/Orbitly" else ScreenshotStore.SAVE_FAILED,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }.start()
-                }
-            }.start()
-        }, 300)
+        val shot = LongScreenshot(
+            context = this,
+            capture = capture,
+            a11y = a11y,
+            isAlive = { !destroyed },
+            onCaptured = { setHiddenForCapture(false) },
+        )
+        setHiddenForCapture(true)
+        try {
+            shot.start()
+        } catch (e: RuntimeException) {
+            setHiddenForCapture(false)
+            Toast.makeText(this, LongShotText.nothing(LongShotEnd.FAILED), Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun toggleRecording() {
         val capture = CaptureService.instance
         if (capture == null) {
-            requestCapturePermission()
+            requestCapturePermission { toggleRecording() }
             return
         }
         if (capture.isRecording) {
             capture.stopRecording()
             return
         }
-        if (AppSettings.hideDuringRecording) {
-            hiddenForRecording = true
-            applyVisibility()
+        if (!AppSettings.hideDuringRecording) {
+            startRecordingSoon(capture)
+            return
         }
+        setHiddenForRecording(true)
+        // Der Button ist gleich weg: vorher sagen, wo gestoppt wird. Der Hinweis verschwindet vor dem ersten Bild.
+        CaptureBarOverlay(this).showFor(
+            text = RecordingLogic.startHint(CaptureService.notificationsVisible(this)),
+            durationMs = 2500,
+            onGone = { startRecordingSoon(capture) },
+        )
+    }
+
+    /** Kurz warten, bis Button und Hinweis vom Bildschirm sind. */
+    private fun startRecordingSoon(capture: CaptureService) {
         handler.postDelayed({
-            if (!capture.startRecording()) {
-                hiddenForRecording = false
-                applyVisibility()
+            if (!destroyed && !capture.startRecording()) {
+                setHiddenForRecording(false)
                 Toast.makeText(this, "Aufnahme konnte nicht gestartet werden", Toast.LENGTH_SHORT).show()
             }
         }, 300)
@@ -1042,6 +1079,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     fun focusWindow(frame: WindowFrame) {
         val win = windows.firstOrNull { it.frame === frame } ?: return
         if (frame.minimized) frame.restore()
+        frame.takeFocus()
         if (windows.lastOrNull() === win) return
         // Nicht mitten in einer Geste umhängen.
         handler.post {
@@ -1052,10 +1090,49 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         }
     }
 
+    /** Verteilt den Browser auf die Fenster; lebt so lange wie [browser]. */
+    private var browserShare: WindowBrowserShareR18? = null
+
+    /** Wechselt der Privat-Modus, dürfen die Kugeln nichts vom vorigen Inhalt zeigen. */
+    private val bubblePrivacyListener: (Boolean) -> Unit = { handler.post { if (!destroyed) refreshBubbleContent() } }
+
+    /** Kürzel und Vorlesetext aller Kugeln neu bestimmen. */
+    private fun refreshBubbleContent() {
+        val share = browserShare ?: return
+        val open = windows.toList()
+        val labels = WindowBubbleLogicR18.labels(
+            open.map { w ->
+                w.pane.number to WindowBubbleLogicR18.base(w.pane.onBrowser, share.host(w.pane), share.secret(w.pane))
+            },
+        )
+        open.forEachIndexed { i, w ->
+            val pane = w.pane
+            w.frame.setBubbleContent(
+                labels[i],
+                WindowBubbleLogicR18.description(pane.number, pane.onBrowser, share.title(pane), share.secret(pane)),
+            )
+        }
+    }
+
+    private fun fullscreenInsets(): PaddingValues {
+        val (w, h) = realScreenSize()
+        val a = ScreenPickWindow.safeArea(this, wm)
+        val d = resources.displayMetrics.density
+        fun pad(px: Int) = (max(0, px) / d).dp
+        return PaddingValues.Absolute(pad(a.left), pad(a.top), pad(w - a.right), pad(h - a.bottom))
+    }
+
+    /** Lage des Flow-Buttons: Gesten daran nehmen dem Fenster die Tastatur nicht weg. */
+    private fun buttonArea(): IntArray? {
+        val v = buttonView ?: return null
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return null
+        return intArrayOf(p.x, p.y, p.x + v.width, p.y + v.height)
+    }
+
     private fun addWindow() {
-        val dm = resources.displayMetrics
-        val w = min((dm.widthPixels * 0.9f).toInt(), dp(420))
-        val h = (dm.heightPixels * 0.6f).toInt()
+        val area = ScreenPickWindow.safeArea(this, wm)
+        val w = min((area.width * 0.9f).toInt(), dp(420))
+        val h = (area.height * 0.6f).toInt()
         val params = WindowManager.LayoutParams(
             w,
             h,
@@ -1067,8 +1144,8 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-            x = ((dm.widthPixels - w) / 2).coerceIn(0, max(0, dm.widthPixels - w))
-            y = dp(120).coerceIn(0, max(0, dm.heightPixels - h))
+            x = area.left + (area.width - w) / 2
+            y = min(max(area.top, dp(120)), area.bottom - h)
         }
 
         val frame = WindowFrame(
@@ -1076,7 +1153,7 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             params = params,
             wm = wm,
             headerPx = dp(48),
-            cornerPx = dp(40),
+            cornerPx = dp(48),
             minWidthPx = dp(240),
             minHeightPx = dp(200),
             dockThresholdPx = WindowPrefs.dockThresholdPx(this),
@@ -1087,19 +1164,29 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         // Erst die gemerkte Lage, dann ab dem 2. Fenster der Versatz (nicht übereinander).
         if (windows.isNotEmpty()) {
             val (cx, cy) = FlowButtonLogic.cascade(
-                params.x, params.y, params.width, params.height,
-                windows.size, dp(28), dm.widthPixels, dm.heightPixels,
+                params.x - area.left, params.y - area.top, params.width, params.height,
+                windows.size, dp(28), area.width, area.height,
             )
-            params.x = cx
-            params.y = cy
+            params.x = area.left + cx
+            params.y = area.top + cy
         }
         frame.windowAlpha = WindowPrefs.alpha(this)
         frame.dockingEnabled = WindowPrefs.dock(this)
+        frame.keepFocusArea = { buttonArea() }
         attachOwners(frame)
-        val win = Win(frame, params)
 
         val browserController = browser ?: BrowserController(this).also { browser = it }
+        val share = browserShare ?: WindowBrowserShareR18(browserController).also { browserShare = it }
         browserController.resume()
+
+        val number = (1..MAX_WINDOWS).firstOrNull { n -> windows.none { it.pane.number == n } } ?: (windows.size + 1)
+        val pane = WindowPaneR18(number, OverlayBus.windowTab)
+        val win = Win(frame, pane)
+        frame.onRefit = { win.insets = fullscreenInsets() }
+        frame.onMinimizedChanged = { small ->
+            refreshBubbleContent()
+            if (!small) focusWindow(frame)
+        }
 
         val compose = ComposeView(this).apply {
             attachOwners(this)
@@ -1107,9 +1194,13 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 FloatTheme {
                     MainWindowContent(
                         fullscreen = win.fullscreen,
-                        topInsetDp = systemBarDp("status_bar_height"),
-                        bottomInsetDp = systemBarDp("navigation_bar_height"),
+                        insets = win.insets,
                         browser = browserController,
+                        reiter = pane.reiter,
+                        onReiter = { share.selectReiter(pane, it) },
+                        browserHere = share.shows(pane),
+                        hasOwnPage = share.hasOwnPage(pane),
+                        onTakeBrowser = { share.take(pane) },
                         onToggleFullscreen = { toggleFullscreen(win) },
                         onClose = { closeWindow(win) },
                         onMinimize = { frame.minimize() },
@@ -1117,9 +1208,9 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
                 }
             }
         }
-        // Zurück: erst der Browser; hat er nichts mehr zurückzugehen, wird das Fenster minimiert.
+        // Zurück: erst der Browser dieses Fensters; hat er nichts mehr zurückzugehen, wird das Fenster minimiert.
         val backCatcher = BackCatcher(this) {
-            if (!(browser?.handleBack() ?: false)) frame.minimize()
+            if (!share.back(pane)) frame.minimize()
             true
         }
         backCatcher.addView(
@@ -1137,7 +1228,9 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             ),
         )
         // Antippen eines hinteren Fensters holt es nach vorn (erst nach Ende der Geste).
+        // Eine Kugel entscheidet selbst: Ziehen verschiebt sie nur, Tippen öffnet sie.
         frame.setOnTouchListener { _, e ->
+            if (frame.minimized) return@setOnTouchListener false
             if (e.actionMasked == MotionEvent.ACTION_DOWN && !backCatcher.hasFocus()) backCatcher.requestFocus()
             if (e.actionMasked == MotionEvent.ACTION_UP && windows.lastOrNull()?.frame !== frame) {
                 focusWindow(frame)
@@ -1149,21 +1242,27 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
             wm.addView(frame, params)
         } catch (e: RuntimeException) {
             // BadTokenException/SecurityException: Überlagerungs-Recht fehlt (z. B. zur Laufzeit entzogen).
+            WindowFrame.registry.remove(frame)
             overlayDenied()
             if (windows.isEmpty()) browser?.pause()
             if (!Settings.canDrawOverlays(this)) stopSelf()
             return
         }
+        if (windows.isEmpty()) PrivateMode.addListener(bubblePrivacyListener)
         windows.add(win)
+        share.open(pane)
+        refreshBubbleContent()
         applyVisibility()
         backCatcher.requestFocus()
     }
 
     private fun closeWindow(win: Win) {
         if (!windows.remove(win)) return
+        val heir = WindowShareLogicR18.heir(windows.toList(), { it.pane.onBrowser }, { it.frame.minimized })
         runCatching { wm.removeView(win.frame) }
+        browserShare?.close(win.pane, heir?.pane)
         win.fullscreen = false
-        if (windows.isEmpty()) browser?.pause()
+        if (windows.isEmpty()) allWindowsClosed() else refreshBubbleContent()
     }
 
     /** Schließt alle Hauptfenster sofort. */
@@ -1171,13 +1270,22 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
         val all = windows.toList()
         windows.clear()
         if (::wm.isInitialized) all.forEach { runCatching { wm.removeView(it.frame) } }
-        all.forEach { it.fullscreen = false }
+        all.forEach {
+            it.fullscreen = false
+            browserShare?.close(it.pane, null)
+        }
+        allWindowsClosed()
+    }
+
+    private fun allWindowsClosed() {
+        PrivateMode.removeListener(bubblePrivacyListener)
         browser?.pause()
     }
 
     private fun toggleFullscreen(win: Win) {
         if (win !in windows) return
-        // Einzige Umsetzung: WindowFrame.toggleFullscreen (setzt Sperre und Geometrie, speichert im Vollbild nichts).
+        win.insets = fullscreenInsets()
+        // Einzige Umsetzung: WindowFrame.toggleFullscreen (setzt Sperre und Geometrie).
         win.frame.toggleFullscreen()
         win.fullscreen = win.frame.fullscreen
     }
@@ -1191,11 +1299,6 @@ class OverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner, ViewM
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private fun systemBarDp(name: String): Float {
-        val id = resources.getIdentifier(name, "dimen", "android")
-        return if (id > 0) resources.getDimensionPixelSize(id) / resources.displayMetrics.density else 0f
-    }
 
     private fun createChannel() {
         val channel = NotificationChannel(

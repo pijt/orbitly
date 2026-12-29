@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -34,10 +37,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,8 +55,9 @@ import java.util.Locale
 internal fun clipCountText(n: Int): String = if (n == 1) "1 Eintrag" else "$n Einträge"
 
 /**
- * Verlauf der Zwischenablage. Antippen kopiert den Eintrag wieder in die Zwischenablage,
- * "Löschen" entfernt genau diesen Eintrag.
+ * Verlauf der Zwischenablage. Antippen kopiert den Eintrag wieder in die Zwischenablage, danach läuft [onCopied]
+ * (die Vollbildansicht schließt sich dann). "Löschen" entfernt genau diesen Eintrag; er lässt sich kurz zurückholen.
+ * Selten Gebrauchtes (Alles löschen, Aufbewahrung, Hintergrund) steht hinter „Optionen“, damit die Liste weit oben beginnt.
  *
  * Läuft auch im schwebenden Fenster: Dort hat ein AlertDialog kein gültiges Eltern-Fenster, deshalb stehen
  * Rückfragen in der Liste. Alles liegt in einer scrollenden Liste, damit die Einträge auch im kleinen Fenster
@@ -55,7 +65,7 @@ internal fun clipCountText(n: Int): String = if (n == 1) "1 Eintrag" else "$n Ei
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modifier) {
+fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modifier, onCopied: (() -> Unit)? = null) {
     val context = LocalContext.current
     var filter by remember { mutableStateOf("") }
     val version = ClipboardStore.version
@@ -67,6 +77,7 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
     var confirmDelete by remember { mutableStateOf<Long?>(null) }
     var askRetention by remember { mutableStateOf<Int?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var deleted by remember { mutableStateOf<ClipEntry?>(null) }
     var retention by remember { mutableStateOf(ClipboardWatcher.retentionDays(context)) }
     var exempt by remember { mutableStateOf(ClipboardWatcher.exemptAppsRaw(context)) }
     var shizuku by remember { mutableStateOf(ClipboardWatcher.shizukuEnabled(context)) }
@@ -82,13 +93,23 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
     var firstRun by remember { mutableStateOf(true) }
     LaunchedEffect(filter, mode) {
         if (firstRun) firstRun = false
-        else listState.scrollToItem(1 + (if (confirmClear) 1 else 0) + (if (showSettings) 1 else 0))
+        else listState.scrollToItem(1 + (if (showSettings) 1 else 0))
     }
 
-    LazyColumn(modifier.fillMaxSize(), state = listState) {
+    // „Rückgängig“ verschwindet von selbst; wer mehr Zeit eingestellt hat (Bedienungshilfen), bekommt sie.
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(deleted) {
+        if (deleted != null) {
+            delay(accessibility?.calculateRecommendedTimeoutMillis(CLIP_UNDO_MS, containsText = true, containsControls = true) ?: CLIP_UNDO_MS)
+            deleted = null
+        }
+    }
+
+    Column(modifier.fillMaxSize()) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState) {
         item(key = "head") {
             Column {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(
                         onClick = {
                             if (PrivateMode.active) {
@@ -100,39 +121,38 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Jetzt übernehmen") }
-                    Text(
-                        if (PrivateMode.active) "Privat-Modus: Kopiertes wird nicht aufgezeichnet" else ClipboardStore.status,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsJumpButton(SettingsSection.CLIPBOARD)
+                    TextButton(
+                        onClick = { showSettings = !showSettings; confirmClear = false; askRetention = null },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { stateDescription = if (showSettings) "ausgeklappt" else "eingeklappt" },
+                    ) { Text(if (showSettings) "Optionen ▴" else "Optionen ▾") }
                 }
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { showSettings = !showSettings }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(if (showSettings) "Optionen ausblenden" else "Optionen zeigen")
-                    }
-                    TextButton(onClick = { confirmClear = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Alles löschen") }
-                }
-            }
-        }
-        if (confirmClear) {
-            item(key = "confirm-clear") {
-                ClipConfirm(
-                    text = "Alle Einträge löschen, auch die gerade durch Suche oder Filter ausgeblendeten? Angeheftete bleiben. " +
-                        "Das lässt sich nicht rückgängig machen.",
-                    confirmLabel = "Löschen",
-                    onConfirm = {
-                        ClipboardStore.clearAll()
-                        confirmClear = false
-                        Toast.makeText(context, "Verlauf gelöscht", Toast.LENGTH_SHORT).show()
-                    },
-                    onCancel = { confirmClear = false },
+                Text(
+                    if (PrivateMode.active) "Privat-Modus: Kopiertes wird nicht aufgezeichnet" else ClipboardStore.status,
+                    style = MaterialTheme.typography.labelSmall,
                 )
             }
         }
         if (showSettings) {
             item(key = "options") {
                 Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { confirmClear = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Alles löschen") }
+                        SettingsJumpButton(SettingsSection.CLIPBOARD)
+                    }
+                    if (confirmClear) {
+                        ClipConfirm(
+                            text = "Alle Einträge löschen, auch die gerade durch Suche oder Filter ausgeblendeten? Angeheftete bleiben. " +
+                                "Das lässt sich nicht rückgängig machen.",
+                            confirmLabel = "Löschen",
+                            onConfirm = {
+                                ClipboardStore.clearAll()
+                                confirmClear = false
+                                deleted = null
+                                Toast.makeText(context, "Verlauf gelöscht", Toast.LENGTH_SHORT).show()
+                            },
+                            onCancel = { confirmClear = false },
+                        )
+                    }
                     Text("Aufbewahrung", style = MaterialTheme.typography.titleSmall)
                     Text(
                         if (retention <= 0) "Einträge bleiben, bis du sie löschst." else "Ältere Einträge werden gelöscht. Angeheftete bleiben.",
@@ -214,7 +234,11 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
         }
         item(key = "filter") {
             Column {
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Eine Zeile zum Schieben statt Umbruch: So bleibt mehr Platz für die Liste.
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     ClipFilterMode.entries.forEach { m ->
                         FilterChip(
                             selected = mode == m,
@@ -225,7 +249,8 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
                     }
                 }
                 Text(
-                    "${clipCountText(items.size)} · $pinnedCount angeheftet · Antippen kopiert den Eintrag",
+                    "${clipCountText(items.size)} · $pinnedCount angeheftet · " +
+                        if (onCopied != null) "Antippen kopiert und schließt" else "Antippen kopiert den Eintrag",
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
@@ -246,23 +271,60 @@ fun ClipboardHistory(showSearch: Boolean, limit: Int, modifier: Modifier = Modif
             items(items, key = { it.id }) { entry ->
                 ClipRow(
                     entry = entry,
-                    onCopy = { copyBack(context, entry.text) },
+                    onCopy = {
+                        copyBack(context, entry.text)
+                        onCopied?.invoke()
+                    },
                     onDelete = { confirmDelete = entry.id },
                     onPin = { ClipboardStore.setPinned(entry.id, !entry.pinned) },
                 )
                 if (confirmDelete == entry.id) {
                     ClipConfirm(
-                        text = "Diesen Eintrag endgültig löschen?",
+                        text = "Diesen Eintrag löschen?",
                         confirmLabel = "Löschen",
                         onConfirm = {
                             confirmDelete = null
-                            ClipboardStore.delete(entry.id)
+                            deleted = ClipboardStore.delete(entry.id)
                         },
                         onCancel = { confirmDelete = null },
                     )
                 }
                 HorizontalDivider()
             }
+        }
+    }
+    // Außerhalb der Liste, damit „Rückgängig“ an jeder Scroll-Stelle sichtbar ist.
+    deleted?.let { entry ->
+        ClipUndoBar(onUndo = {
+            deleted = null
+            ClipboardStore.restore(entry)
+        })
+    }
+    }
+}
+
+/** So lange lässt sich ein gelöschter Eintrag mindestens zurückholen. */
+private const val CLIP_UNDO_MS = 8_000L
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipUndoBar(onUndo: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.inverseSurface,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    ) {
+        FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                "Eintrag gelöscht",
+                Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.inverseOnSurface,
+            )
+            TextButton(
+                onClick = onUndo,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inverseOnSurface),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Rückgängig") }
         }
     }
 }

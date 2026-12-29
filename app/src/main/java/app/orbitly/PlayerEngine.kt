@@ -3,7 +3,9 @@
 package app.orbitly
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -149,12 +151,12 @@ object PlayerErrorLogic {
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "Das Dateiformat wird nicht unterstützt."
         PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
-            "Das Gerät kann dieses Format nicht in dieser Größe oder Qualität dekodieren."
+            "Dieses Gerät kann die Datei in dieser Größe oder Qualität nicht abspielen."
         PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
-            "Der Codec wird auf diesem Gerät nicht unterstützt."
+            "Dieses Gerät kann das Format der Datei nicht abspielen."
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
-        PlaybackException.ERROR_CODE_DECODING_FAILED -> "Der Dekoder konnte die Datei nicht wiedergeben."
+        PlaybackException.ERROR_CODE_DECODING_FAILED -> "Dieses Gerät konnte die Datei nicht abspielen."
         PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
         PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "Die Tonausgabe konnte nicht gestartet werden."
         else -> "Die Wiedergabe ist fehlgeschlagen."
@@ -383,9 +385,81 @@ class PlayerEngine(
         player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, dur))
     }
 
-    fun togglePlay() {
-        if (player.isPlaying) player.pause() else player.play()
+    /** Wiedergabe/Pause; am Ende von vorn, nach einem Fehler ein neuer Versuch. */
+    fun togglePlay() = PlaybackLogic.toggle(player)
+
+    /**
+     * Player-Fenster, dem die Wiedergabe gehört. null bei [VideoPlayerActivity.current] = kein Fenster offen,
+     * [PlaybackService] besitzt die Wiedergabe und gibt sie frei.
+     */
+    var owner: VideoPlayerActivity? = null
+
+    /** Positionen, Spuren und Dauer merken; null beim schwebenden Player, der das selbst tut. */
+    var keeper: PlayerKeeper? = null
+
+    /** Schlaf-Timer und A-B-Schleife; gehören zur Wiedergabe, nicht zum Fenster. */
+    val features by lazy { PlayerFeatureState() }
+
+    /** Eintrag, für den schon nach Untertiteln neben der Datei gesucht wurde. */
+    var sidecarKey: String? = null
+
+    private val app: Context = context.applicationContext
+    private val heldUris = ArrayList<Uri>()
+    private var loudness: LoudnessEnhancer? = null
+
+    /** Lautstärke-Verstärkung in Prozent (100 = aus). */
+    var boostPercent: Int = 100
+        private set
+
+    private val sessionListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) { setupLoudness(audioSessionId) }
     }
 
-    fun release() = player.release()
+    fun uris(): List<Uri> = (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).localConfiguration?.uri }
+
+    /** Verstärkung über 100 % live auf die Audio-Sitzung des Players anwenden. */
+    fun applyBoost(percent: Int) {
+        boostPercent = percent
+        player.removeListener(sessionListener)
+        player.addListener(sessionListener)
+        if (loudness == null) setupLoudness(player.audioSessionId)
+        else runCatching {
+            loudness?.let { it.setTargetGain(PlayerSettingsLogic.boostGainMb(percent)); it.setEnabled(percent > 100) }
+        }
+    }
+
+    private fun setupLoudness(sessionId: Int) {
+        runCatching { loudness?.release() }
+        loudness = null
+        val gain = PlayerSettingsLogic.boostGainMb(boostPercent)
+        if (gain <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET) return
+        loudness = runCatching {
+            LoudnessEnhancer(sessionId).also { it.setTargetGain(gain); it.setEnabled(true) }
+        }.getOrNull()
+    }
+
+    /**
+     * Leserechte, die eine andere App nur dem Player-Fenster gegeben hat, enden mit ihm. Vor dem Schließen auf die
+     * ganze App ausdehnen, sonst scheitert Springen oder der nächste Titel; [release] gibt sie zurück.
+     */
+    fun holdAccess() {
+        for (u in uris()) {
+            val authority = u.authority ?: continue
+            if (u.scheme != "content" || authority == "media" || authority.startsWith(app.packageName) || u in heldUris) continue
+            runCatching {
+                app.grantUriPermission(app.packageName, u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                heldUris.add(u)
+            }
+        }
+    }
+
+    fun release() {
+        keeper?.close()
+        keeper = null
+        runCatching { loudness?.release() }
+        loudness = null
+        player.release()
+        for (u in heldUris) runCatching { app.revokeUriPermission(app.packageName, u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        heldUris.clear()
+    }
 }

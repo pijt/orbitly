@@ -33,16 +33,26 @@ object JobErrorText {
     /** Übersetzt bekannte Systemtexte; alles andere bleibt, Leeres wird zu [UNKNOWN]. */
     fun text(raw: String?): String {
         val m = raw?.trim().orEmpty()
+        return known(m) ?: m.ifEmpty { UNKNOWN }
+    }
+
+    /** Ausgabe eines Shell-Befehls: Bekanntes übersetzt, alles andere ohne den Rohtext. */
+    fun shell(raw: String?): String =
+        known(raw.orEmpty()) ?: "Das hat nicht geklappt. Bitte prüfen, ob Shizuku noch läuft, und noch einmal versuchen."
+
+    private fun known(m: String): String? {
         return when {
-            m.isEmpty() -> UNKNOWN
             noSpace.containsMatchIn(m) -> "Nicht genug freier Speicherplatz. Bitte Platz schaffen und noch einmal versuchen."
             readOnly.containsMatchIn(m) -> "Der Speicher ist schreibgeschützt."
             denied.containsMatchIn(m) -> "Kein Zugriff. Dieser Ordner oder diese Datei ist geschützt."
             missing.containsMatchIn(m) -> "Datei oder Ordner nicht gefunden."
             nameTooLong.containsMatchIn(m) -> "Der Name ist zu lang."
-            else -> m
+            else -> null
         }
     }
+
+    /** Fehler beim Umwandeln, der nicht von Media3 selbst kommt: Bekanntes übersetzt, nie der Rohtext. */
+    fun conversion(t: Throwable): String = known(t.message.orEmpty()) ?: media(0)
 
     /** Wie [describe], dazu die kurzen Meldungen der Netzwerkquellen mit dem nächsten Schritt. */
     fun network(t: Throwable): String {

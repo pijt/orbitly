@@ -1,5 +1,6 @@
 package app.orbitly
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -23,7 +25,13 @@ import kotlin.math.min
 /** Speichert Screenshots und Videos in Bilder/Orbitly und Filme/Orbitly und teilt Bilder. */
 object ScreenshotStore {
 
-    const val SAVE_FAILED = "Speichern fehlgeschlagen. Ist noch genug Speicher frei?"
+    /** Android 10 verlangt mit dem klassischen Dateizugriff auch für eigene Bilder das Speicherrecht. */
+    val SAVE_FAILED: String
+        get() = if (Build.VERSION.SDK_INT == 29 && !FileSettings.allFilesAccess()) {
+            "Speichern fehlgeschlagen. Bitte in den Einstellungen unter Berechtigungen den Dateizugriff erlauben."
+        } else {
+            "Speichern fehlgeschlagen. Ist noch genug Speicher frei?"
+        }
 
     /** Paket der App, aus der der Screenshot stammt. Wird für das Wasserzeichen gebraucht. */
     @Volatile
@@ -129,6 +137,24 @@ object ScreenshotStore {
     }
 
     // --- Video ---
+
+    /** Öffnet genau dieses Video im eingebauten Betrachter. */
+    fun viewVideoIntent(context: Context, uri: Uri): Intent =
+        Intent(context, ViewerActivity::class.java)
+            .setAction(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "video/mp4")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    /** Teilen-Auswahl für genau dieses Video. */
+    fun shareVideoIntent(uri: Uri): Intent {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(null, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "Aufnahme teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
 
     /** Legt eine leere Videodatei an. Gibt Adresse und Schreibzugriff zurück oder null. */
     fun createVideo(context: Context): Pair<Uri, ParcelFileDescriptor>? {

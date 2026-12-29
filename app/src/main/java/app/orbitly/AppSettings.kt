@@ -103,7 +103,19 @@ object AppSettings {
             else -> GestureAction.NONE
         }
 
+    /**
+     * Liest alle Werte noch einmal aus dem Speicher, z. B. nach dem Wiederherstellen einer Sicherung.
+     * Vom Hauptthread aufrufen: Die Oberflächen lesen diese Werte.
+     */
+    fun reload(context: Context) {
+        loaded = false
+        // Zuordnungen zu Zeichen, die es nicht mehr gibt, blieben sonst stehen.
+        handwritingActions.clear()
+        load(context)
+    }
+
     fun load(context: Context) {
+        FileSettings.attach(context)
         if (loaded) return
         PrivateAreas.init(context)
         HideRules.init(context)

@@ -40,6 +40,7 @@ class FileClipboardTest {
             "rm" -> Pair(if (File(a[2]).deleteRecursively()) 0 else 1, "")
             "mv" -> Pair(if (File(a[2]).renameTo(File(a[3]))) 0 else 1, "")
             "cp" -> Pair(if (runCatching { File(a[3]).copyRecursively(File(a[4]), true) }.getOrDefault(false)) 0 else 1, "")
+            "cat" -> Pair(0, "1 0 0:1 / / rw - ext4 /dev/a rw\n") // /proc/self/mountinfo: alles ein Speicher
             else -> Pair(127, "unbekannt")
         }
     }

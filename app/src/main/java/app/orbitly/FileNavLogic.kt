@@ -74,6 +74,16 @@ object FileNavLogic {
         return if (i <= 0) "/" else p.substring(0, i)
     }
 
+    /** Trifft [test] auf [path] oder einen Ordner darüber zu? */
+    fun anyLevel(path: String, test: (String) -> Boolean): Boolean {
+        var p: String? = clean(path).ifEmpty { null }
+        while (p != null && p != "/") {
+            if (test(p)) return true
+            p = parent(p)
+        }
+        return false
+    }
+
     /**
      * Eingetippten Pfad auflösen: „~“ = [home], absolut mit „/“, sonst relativ zu [current].
      * „.“ und „..“ werden aufgelöst, /sdcard usw. als /storage/emulated/0 geschrieben. Leer = null.
@@ -133,9 +143,13 @@ object FileNavRecentFolders {
     private val KEY: String get() = PrivateMode.scopedKey(BASE_KEY)
     private fun p(c: Context) = c.applicationContext.getSharedPreferences("fm_prefs", Context.MODE_PRIVATE)
 
-    /** Ohne Ordner, die im Normalbetrieb ausgeblendet sind ([HideRules]). */
-    fun load(c: Context): List<String> =
-        FileNavLogic.decode(p(c).getString(KEY, null)).filterNot { HideRules.isHiddenPath(it) }
+    /** Ohne Ordner, die im Normalbetrieb ausgeblendet sind ([HideRules]) oder in einem solchen liegen (Namensmuster treffen nur den Ordner selbst). */
+    fun load(c: Context): List<String> {
+        PrivateAreas.init(c)
+        HideRules.init(c)
+        return FileNavLogic.decode(p(c).getString(KEY, null))
+            .filterNot { FileNavLogic.anyLevel(it) { level -> HideRules.isHiddenPath(level) } }
+    }
 
     fun record(c: Context, path: String) {
         val prefs = p(c)

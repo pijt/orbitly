@@ -5,6 +5,8 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 
 /** Startoptionen der Galerie (SharedPreferences `gallery`). */
@@ -109,12 +111,15 @@ object GalleryStore {
     }
 
     /** Teilen-Auswahl für eine oder mehrere Dateien (Leserecht per ClipData). */
-    fun shareIntent(items: List<GalleryItem>): Intent? {
-        if (items.isEmpty()) return null
-        val uris = items.map { Uri.parse(it.uri) }
+    fun shareIntent(items: List<GalleryItem>): Intent? =
+        shareUris(uris = items.map { Uri.parse(it.uri) }, mime = GalleryLogic.shareMime(items))
+
+    /** Wie [shareIntent], für einzelne Uris (Bildbetrachter). */
+    fun shareUris(uris: List<Uri>, mime: String): Intent? {
+        if (uris.isEmpty()) return null
         val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-        send.type = GalleryLogic.shareMime(items)
+        send.type = mime
         val clip = android.content.ClipData.newRawUri("Galerie", uris[0])
         for (u in uris.drop(1)) clip.addItem(android.content.ClipData.Item(u))
         send.clipData = clip
@@ -122,22 +127,29 @@ object GalleryStore {
         return Intent.createChooser(send, "Teilen")
     }
 
+    /** Ab Android 11 gibt es den System-Papierkorb für Medien (siehe [GalleryTrashHost]). */
+    val hasTrash: Boolean get() = Build.VERSION.SDK_INT >= 30
+
     /**
-     * Löscht die Dateien über den MediaStore. Rückgabe: Uris, die nicht gelöscht werden durften
-     * (Android 11+: dafür fragt die Activity per [MediaStore.createDeleteRequest] das System).
+     * Nach der Zusage des Systems: Uris, deren Papierkorb-Zustand trotzdem nicht [trash] ist.
+     * Ist ein Eintrag nicht lesbar, gilt die Zusage des Systems.
      */
-    fun delete(resolver: ContentResolver, items: List<GalleryItem>): List<GalleryItem> {
-        val failed = ArrayList<GalleryItem>()
-        for (item in items) {
-            val ok = try {
-                resolver.delete(Uri.parse(item.uri), null, null) > 0
-            } catch (e: SecurityException) {
-                false
-            } catch (e: RuntimeException) {
-                false
-            }
-            if (!ok) failed += item
-        }
-        return failed
+    fun wrongTrashState(resolver: ContentResolver, uris: List<String>, trash: Boolean): Set<String> {
+        if (Build.VERSION.SDK_INT < 30) return emptySet()
+        val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        return uris.filter { uri ->
+            val trashed = runCatching {
+                resolver.query(Uri.parse(uri), arrayOf(MediaStore.MediaColumns.IS_TRASHED), args, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getInt(0) == 1 else null }
+            }.getOrNull()
+            trashed != null && trashed != trash
+        }.toSet()
     }
+
+    /**
+     * Löscht endgültig über den MediaStore; nur für Android 10, ab Android 11 übernimmt [GalleryTrashHost].
+     * Rückgabe: Uris, die nicht gelöscht werden durften.
+     */
+    fun deleteForever(resolver: ContentResolver, uris: List<String>): List<String> =
+        uris.filterNot { uri -> runCatching { resolver.delete(Uri.parse(uri), null, null) > 0 }.getOrDefault(false) }
 }

@@ -302,28 +302,46 @@ object PlayerTracks {
 
     private const val TP = "track_prefs"
 
+    /**
+     * Speicher und Schlüssel-Vorsatz der Spurwahl. Im Privat-Modus liegt sie bei den privaten Positionen, damit
+     * „Privaten Verlauf löschen“ ([PrivateMode.clearHistory]) sie mit entfernt.
+     */
+    private class ChoiceStore(val prefs: android.content.SharedPreferences, val prefix: String)
+
+    private fun choiceStore(context: Context): ChoiceStore =
+        if (PrivateMode.active) ChoiceStore(context.getSharedPreferences("player_store", Context.MODE_PRIVATE), PrivateMode.PRIVATE_POS + "tracks:")
+        else ChoiceStore(context.getSharedPreferences(TP, Context.MODE_PRIVATE), "")
+
     /** Aktuelle Wahl für [key] (z. B. dieselbe Datei-Kennung wie für die Fortsetz-Position) speichern. */
     fun saveChoice(context: Context, player: ExoPlayer, key: String) {
         val audio = audioTracks(player).let { l -> l.firstOrNull { it.selected }?.let { TrackPrefsLogic.describe(l, it) } }
         val sub = subtitleTracks(player).let { l -> l.firstOrNull { it.selected }?.let { TrackPrefsLogic.describe(l, it) } }
         val off = !subtitlesEnabled(player)
-        val p = context.getSharedPreferences(TP, Context.MODE_PRIVATE)
-        val order = (p.getString("order", "") ?: "").split('\n').filter { it.isNotEmpty() }
+        storeChoice(context, key, SavedTracks(audio, sub, off))
+    }
+
+    internal fun storeChoice(context: Context, key: String, choice: SavedTracks) {
+        val st = choiceStore(context)
+        val p = st.prefs
+        val x = st.prefix
+        val order = (p.getString("${x}order", "") ?: "").split('\n').filter { it.isNotEmpty() }
         val (newOrder, drop) = TrackPrefsLogic.touch(order, key)
         val e = p.edit()
-        for (d in drop) e.remove("a:$d").remove("s:$d").remove("off:$d")
-        if (audio != null) e.putString("a:$key", TrackPrefsLogic.encode(audio)) else e.remove("a:$key")
-        if (sub != null) e.putString("s:$key", TrackPrefsLogic.encode(sub)) else e.remove("s:$key")
-        e.putBoolean("off:$key", off).putString("order", newOrder.joinToString("\n")).apply()
+        for (d in drop) e.remove("${x}a:$d").remove("${x}s:$d").remove("${x}off:$d")
+        if (choice.audio != null) e.putString("${x}a:$key", TrackPrefsLogic.encode(choice.audio)) else e.remove("${x}a:$key")
+        if (choice.subtitle != null) e.putString("${x}s:$key", TrackPrefsLogic.encode(choice.subtitle)) else e.remove("${x}s:$key")
+        e.putBoolean("${x}off:$key", choice.subtitlesOff).putString("${x}order", newOrder.joinToString("\n")).apply()
     }
 
     fun loadChoice(context: Context, key: String): SavedTracks? {
-        val p = context.getSharedPreferences(TP, Context.MODE_PRIVATE)
-        if (!p.contains("off:$key")) return null
+        val st = choiceStore(context)
+        val p = st.prefs
+        val x = st.prefix
+        if (!p.contains("${x}off:$key")) return null
         return SavedTracks(
-            TrackPrefsLogic.decode(p.getString("a:$key", null)),
-            TrackPrefsLogic.decode(p.getString("s:$key", null)),
-            p.getBoolean("off:$key", false),
+            TrackPrefsLogic.decode(p.getString("${x}a:$key", null)),
+            TrackPrefsLogic.decode(p.getString("${x}s:$key", null)),
+            p.getBoolean("${x}off:$key", false),
         )
     }
 

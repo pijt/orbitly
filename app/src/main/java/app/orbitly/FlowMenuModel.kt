@@ -57,14 +57,10 @@ object FlowMenuModel {
     }
 
     /**
-     * Text der Kugel. Beschriftung an: Kurzname; aus: erster Buchstabe. Nie leer.
+     * Text der Kugel. Beschriftung an: Kurzname; aus: Kürzel aus zwei Buchstaben. Beides ist je Aktion eindeutig.
      */
-    fun bubbleText(action: GestureAction, showLabels: Boolean): String {
-        val short = shortLabel(action).trim()
-        val base = FlowMenuGeometry.shortLabel(short.ifEmpty { action.label.trim() }, 18)
-        val text = if (showLabels) base else base.take(1)
-        return text.ifEmpty { "?" }
-    }
+    fun bubbleText(action: GestureAction, showLabels: Boolean): String =
+        bubbleName(action).let { if (showLabels) it.short else it.code }
 
     fun showLabels(): Boolean = labels
     fun layoutMode(): FlowLayoutMode = layoutMode
@@ -121,7 +117,7 @@ object FlowMenuModel {
     val editorHints: List<String> = listOf(
         "\u25B2 und \u25BC verschieben einen Eintrag in der Reihenfolge; die Vorschau unten zeigt sofort das Ergebnis.",
         "\u2715 entfernt einen Eintrag. Jede Aktion kann nur einmal im Menü stehen.",
-        "Bis zu ${MAX_ENTRIES} Einträge; ab 7 wird im Modus Automatisch ein Kreis gelegt.",
+        "Bis zu ${MAX_ENTRIES} Einträge; ab 7 legt die Anordnung „Automatisch“ einen Kreis.",
     )
 
     /** Hinzufügen ans Ende; ignoriert NONE, Doppelte und mehr als MAX_ENTRIES. */
@@ -144,8 +140,41 @@ object FlowMenuModel {
     fun available(list: List<GestureAction>): List<GestureAction> =
         GestureAction.entries.filter { it != GestureAction.NONE && it != GestureAction.FLOW_MENU && it !in list }
 
-    /** Kurzbeschriftung für die Menükugel. */
-    fun shortLabel(action: GestureAction): String = action.label.substringBefore(':').substringBefore(" (")
+    /** Kurzbeschriftung für die Menükugel, für jede Aktion eine andere. */
+    fun shortLabel(action: GestureAction): String = bubbleName(action).short
+
+    private class BubbleName(val short: String, val code: String)
+
+    /** Kurzname und Kürzel je Aktion. Ohne else, damit eine neue Aktion hier nicht vergessen wird. */
+    private fun bubbleName(action: GestureAction): BubbleName = when (action) {
+        GestureAction.NONE -> BubbleName("Keine Aktion", "–")
+        GestureAction.TOGGLE_WINDOW -> BubbleName("Hauptfenster", "Hf")
+        GestureAction.NEW_WINDOW -> BubbleName("Neues Fenster", "Nf")
+        GestureAction.NEXT_WINDOW -> BubbleName("Nächstes Fenster", "Nä")
+        GestureAction.CLOSE_ALL_WINDOWS -> BubbleName("Fenster schließen", "Fs")
+        GestureAction.BACK -> BubbleName("Zurück", "Zk")
+        GestureAction.HOME -> BubbleName("Home", "Ho")
+        GestureAction.RECENTS -> BubbleName("Übersicht", "Üb")
+        GestureAction.APP_SWITCH -> BubbleName("Letzte App", "La")
+        GestureAction.QUICK_SETTINGS -> BubbleName("Schnell-Schalter", "Sc")
+        GestureAction.SCREENSHOT_FULL -> BubbleName("Bild ganz", "Bg")
+        GestureAction.SCREENSHOT_CROP -> BubbleName("Bereich", "Be")
+        GestureAction.SCREENSHOT_LONG -> BubbleName("Langes Bild", "Lb")
+        GestureAction.RECORD_TOGGLE -> BubbleName("Aufnahme", "Au")
+        GestureAction.VOICE_INPUT -> BubbleName("Spracheingabe", "Sp")
+        GestureAction.CLOSE_THIS_APP -> BubbleName("App schließen", "As")
+        GestureAction.CLOSE_OTHER_APPS -> BubbleName("Andere schließen", "An")
+        GestureAction.OPEN_CLIPBOARD -> BubbleName("Zwischenablage", "Zw")
+        GestureAction.TEXT_PICKER -> BubbleName("Text wählen", "Tx")
+        GestureAction.FLOATING_PLAYER -> BubbleName("Schwebe-Player", "Pl")
+        GestureAction.BURST_SCREENSHOT -> BubbleName("Bilder-Serie", "Bs")
+        GestureAction.OPEN_VIDEO_PLAYER -> BubbleName("Videos", "Vi")
+        GestureAction.OPEN_FILE_MANAGER -> BubbleName("Dateien", "Da")
+        GestureAction.OPEN_GALLERY -> BubbleName("Galerie", "Ga")
+        GestureAction.OPEN_MUSIC_PLAYER -> BubbleName("Musik", "Mu")
+        GestureAction.OPEN_PRIVATE -> BubbleName("Privat", "Pr")
+        GestureAction.FLOW_MENU -> BubbleName("Flow-Menü", "Fm")
+    }
 
     fun setActions(context: Context, actions: List<GestureAction>) {
         current = sanitize(actions)

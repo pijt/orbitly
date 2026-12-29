@@ -25,8 +25,11 @@ interface ScreenPickHost {
     fun hideForCapture(hide: Boolean)
     fun realScreenSize(): Pair<Int, Int>
 
-    /** Aufnahme-Dienst, wenn gerade ein Bildschirmfoto möglich ist. Sonst sagt der Dienst, was fehlt, und es kommt null. */
-    fun captureOrExplain(): CaptureService?
+    /**
+     * Aufnahme-Dienst, wenn gerade ein Bildschirmfoto möglich ist. Sonst sagt der Dienst, was fehlt, und es kommt null.
+     * Fehlt nur die Erlaubnis, läuft [resume] nach dem Erlauben; [boundsMatter]: nicht, wenn inzwischen gedreht wurde.
+     */
+    fun captureOrExplain(boundsMatter: Boolean, resume: () -> Unit): CaptureService?
 
     /** Kurze Vibration: Ab jetzt zieht Weiterbewegen einen Bereich auf. */
     fun vibrateRegionReady()
@@ -352,6 +355,7 @@ class ScreenPickController(
                     toast("Keine App dafür gefunden")
                 }
             }
+            ScreenPickMenuItem.MORE -> TextResultOverlay(service, wm, "Erkannter Text", t.text).show()
             ScreenPickMenuItem.AS_SCREENSHOT ->
                 RegionSelect.captureRect(service, t.left, t.top, t.right, t.bottom)
             ScreenPickMenuItem.SAVE_IMAGE -> grabCrop(t) { bmp ->
@@ -387,7 +391,7 @@ class ScreenPickController(
 
     /** Bildschirmfoto (Button kurz aus) auf die Bounds des Objekts zuschneiden. */
     private fun grabCrop(t: ScreenPickTarget, then: (Bitmap) -> Unit) {
-        val capture = host.captureOrExplain() ?: return
+        val capture = host.captureOrExplain(boundsMatter = true) { grabCrop(t, then) } ?: return
         ScreenshotStore.watermarkPackage = FloatAccessibilityService.instance?.lastApp
         host.hideForCapture(true)
         handler.postDelayed({

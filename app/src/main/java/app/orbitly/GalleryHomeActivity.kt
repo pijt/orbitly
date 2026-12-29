@@ -8,15 +8,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -43,25 +44,8 @@ class GalleryHomeActivity : ComponentActivity() {
     /** Zählt hoch, wenn neu geladen werden soll (onResume, nach Löschen). */
     private var reloadTick by mutableIntStateOf(0)
 
-    /** Für die Rückmeldung nach der System-Rückfrage: dort angefragte und vorher schon gelöschte Dateien. */
-    private var pendingAsked = 0
-    private var pendingDeleted = 0
-
-    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val asked = pendingAsked
-        if (asked > 0) {
-            val ok = result.resultCode == RESULT_OK
-            val text = GalleryLogic.deleteResult(
-                deleted = pendingDeleted + if (ok) asked else 0,
-                failed = if (ok) 0 else asked,
-                cancelled = !ok,
-            )
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-        }
-        pendingAsked = 0
-        pendingDeleted = 0
-        reloadTick++
-    }
+    /** System-Papierkorb samt Rückfrage, Rückmeldung und „Rückgängig“ (ab Android 11). */
+    private val trash = GalleryTrashHost(activity = this, onDone = { reloadTick++ })
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,13 +53,21 @@ class GalleryHomeActivity : ComponentActivity() {
         setContent {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    GalleryRoot(
-                        tick = reloadTick,
-                        onOpen = { item, visible -> openItem(item = item, visible = visible) },
-                        onShare = { items -> share(items) },
-                        onDelete = { items -> delete(items) },
-                        onClose = { finish() },
-                    )
+                    Box(Modifier.fillMaxSize()) {
+                        GalleryRoot(
+                            tick = reloadTick,
+                            onOpen = { item, visible -> openItem(item = item, visible = visible) },
+                            onShare = { items -> share(items) },
+                            onDelete = { items -> delete(items) },
+                            onClose = { finish() },
+                        )
+                        GalleryNoteHost(
+                            note = trash.model.note,
+                            onUndo = { startTrash(uris = trash.model.undoUris, trash = false) },
+                            onGone = { shown -> if (trash.model.note === shown) trash.model.note = null },
+                            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+                        )
+                    }
                 }
             }
         }
@@ -107,28 +99,22 @@ class GalleryHomeActivity : ComponentActivity() {
     }
 
     private fun delete(items: List<GalleryItem>) {
+        val uris = items.map { it.uri }
+        if (GalleryStore.hasTrash) {
+            startTrash(uris = uris, trash = true)
+            return
+        }
         lifecycleScope.launch {
-            val failed = withContext(Dispatchers.IO) { GalleryStore.delete(contentResolver, items) }
-            if (failed.isNotEmpty()) {
-                // Ab Android 11 fragt das System für Dateien, die die App nicht selbst löschen darf.
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val sent = runCatching {
-                        MediaStore.createDeleteRequest(contentResolver, failed.map { Uri.parse(it.uri) }).intentSender
-                    }.getOrNull()
-                    if (sent != null) {
-                        pendingAsked = failed.size
-                        pendingDeleted = items.size - failed.size
-                        deleteRequest.launch(IntentSenderRequest.Builder(sent).build())
-                        return@launch
-                    }
-                }
-            }
-            Toast.makeText(
-                this@GalleryHomeActivity,
-                GalleryLogic.deleteResult(deleted = items.size - failed.size, failed = failed.size),
-                Toast.LENGTH_LONG,
-            ).show()
+            val failed = withContext(Dispatchers.IO) { GalleryStore.deleteForever(resolver = contentResolver, uris = uris) }
+            val text = GalleryLogic.deleteResult(deleted = uris.size - failed.size, failed = failed.size)
+            trash.model.note = GalleryNote(text = text, undo = false)
             reloadTick++
+        }
+    }
+
+    private fun startTrash(uris: List<String>, trash: Boolean) {
+        if (uris.isNotEmpty() && !this.trash.start(uris = uris, trash = trash)) {
+            Toast.makeText(this, "Die vorige Anfrage läuft noch. Bitte versuche es gleich noch einmal.", Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -222,6 +208,7 @@ private fun GalleryRoot(
         showHidden = config.showHidden,
         filterActive = GalleryLogic.filterActive(config),
         partialAccess = GalleryAccess.hasPartial(context),
+        trash = GalleryStore.hasTrash,
         onSortChange = { sort ->
             prefs.saveSort(sort)
             state = state.copy(sort = sort)

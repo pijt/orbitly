@@ -1,6 +1,7 @@
 package app.orbitly
 
 import android.content.Intent
+import android.view.View
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +14,16 @@ import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
@@ -235,16 +246,23 @@ object WindowChromeLogic {
     fun showChrome(titleBarPref: Boolean, tempShown: Boolean, barsShown: Boolean): Boolean =
         barsShown && (titleBarPref || tempShown)
 
-    /** Schmale Fenster: Symbole statt Text, Titel entfällt. */
-    fun compactHeader(widthDp: Float): Boolean = widthDp < 360f
+    /** Schmale Fenster oder große Schrift: Symbole statt Text, Titel entfällt. */
+    fun compactHeader(widthDp: Float, fontScale: Float = 1f): Boolean = widthDp < 360f * maxOf(1f, fontScale)
 }
 
 @Composable
 fun MainWindowContent(
     fullscreen: Boolean,
-    topInsetDp: Float,
-    bottomInsetDp: Float,
+    /** Freizuhaltender Rand im Vollbild: Leisten und Kamera-Ausschnitt. */
+    insets: PaddingValues,
     browser: BrowserController,
+    /** 0 = Browser, 1 = Zwischenablage; gilt nur für dieses Fenster. */
+    reiter: Int,
+    onReiter: (Int) -> Unit,
+    /** Hängt der Browser gerade in diesem Fenster? Sonst steht dort, wo er ist. */
+    browserHere: Boolean,
+    hasOwnPage: Boolean,
+    onTakeBrowser: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
     onMinimize: (() -> Unit)? = null,
@@ -264,15 +282,14 @@ fun MainWindowContent(
         }
     }
     var tempShown by remember { mutableStateOf(false) }
-    val barsShown = BarLogic.barsShown(browser.barsVisible, BarPrefs.autohide(ctx), browser.fullscreen)
+    // Ausgeblendete Browser-Leisten gelten nur für das Fenster, das den Browser gerade zeigt.
+    val showsBrowser = reiter == 0 && browserHere
+    val barsShown = !showsBrowser || BarLogic.barsShown(browser.barsVisible, BarPrefs.autohide(ctx), browser.fullscreen)
     val chrome = WindowChromeLogic.showChrome(titleBarPref, tempShown, barsShown)
     // Rahmen über die Sichtbarkeit der Kopfzeile informieren (Verschiebezone)
     val hostView = LocalView.current
-    LaunchedEffect(chrome, hostView) {
-        var v: android.view.View? = hostView
-        while (v != null && v !is WindowFrame) v = v.parent as? android.view.View
-        (v as? WindowFrame)?.titleVisibleNow = chrome
-    }
+    LaunchedEffect(chrome, hostView) { windowFrameOfR18(hostView)?.titleVisibleNow = chrome }
+    val framePadding = if (fullscreen) insets else PaddingValues(0.dp)
     Surface(
         modifier = Modifier.fillMaxSize(),
         shape = shape,
@@ -282,19 +299,17 @@ fun MainWindowContent(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(
-                    top = if (fullscreen) topInsetDp.dp else 0.dp,
-                    bottom = if (fullscreen) bottomInsetDp.dp else 0.dp,
-                ),
+                .padding(framePadding),
         ) {
             if (chrome) {
-            // Kopfzeile: 48 dp, muss zu headerPx im Service passen
+            // Kopfzeile: mindestens 48 dp, bei großer Schrift höher; der Rahmen erfährt die echte Höhe (Verschiebezone).
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = WindowChromeLogic.compactHeader(maxWidth.value)
+            val compact = WindowChromeLogic.compactHeader(maxWidth.value, LocalDensity.current.fontScale)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
+                    .onSizeChanged { size -> windowFrameOfR18(hostView)?.headerHeightPx = size.height }
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -303,6 +318,8 @@ fun MainWindowContent(
                 } else Text(
                     "Orbitly",
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(start = 16.dp)
                         .weight(1f),
@@ -313,17 +330,17 @@ fun MainWindowContent(
                             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
                     },
-                    modifier = Modifier.semantics { contentDescription = "Einstellungen" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Einstellungen" },
                 ) { Text("\u2699") }
                 if (!fullscreen && onMinimize != null) {
                     TextButton(
                         onClick = onMinimize,
-                        modifier = Modifier.semantics { contentDescription = "Minimieren" },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Minimieren" },
                     ) { Text(if (compact) "\u2013" else "Minimieren") }
                 }
                 TextButton(
                     onClick = onToggleFullscreen,
-                    modifier = Modifier.semantics { contentDescription = if (fullscreen) "Verkleinern" else "Vollbild" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = if (fullscreen) "Verkleinern" else "Vollbild" },
                 ) {
                     Text(
                         if (compact) (if (fullscreen) "\u2921" else "\u26F6")
@@ -332,20 +349,20 @@ fun MainWindowContent(
                 }
                 TextButton(
                     onClick = onClose,
-                    modifier = Modifier.semantics { contentDescription = "Schließen" },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Schließen" },
                 ) { Text(if (compact) "\u2715" else "Schließen") }
             }
             }
 
-            TabRow(selectedTabIndex = OverlayBus.windowTab) {
+            TabRow(selectedTabIndex = reiter) {
                 Tab(
-                    selected = OverlayBus.windowTab == 0,
-                    onClick = { OverlayBus.windowTab = 0 },
+                    selected = reiter == 0,
+                    onClick = { onReiter(0) },
                     text = { Text("Browser") },
                 )
                 Tab(
-                    selected = OverlayBus.windowTab == 1,
-                    onClick = { OverlayBus.windowTab = 1 },
+                    selected = reiter == 1,
+                    onClick = { onReiter(1) },
                     text = { Text("Zwischenablage") },
                 )
             }
@@ -356,8 +373,10 @@ fun MainWindowContent(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                if (OverlayBus.windowTab == 0) {
+                if (showsBrowser) {
                     BrowserScreen(browser)
+                } else if (reiter == 0) {
+                    BrowserElsewhereR18(hasOwnPage, onTakeBrowser)
                 } else {
                     Box(Modifier.fillMaxSize().padding(16.dp)) {
                         ClipboardHistory(showSearch = false, limit = 100)
@@ -372,7 +391,7 @@ fun MainWindowContent(
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (fullscreen) topInsetDp.dp else 0.dp)
+                    .padding(framePadding)
                     .fillMaxWidth()
                     .height(14.dp)
                     .clickable { tempShown = !tempShown }
@@ -389,30 +408,59 @@ fun MainWindowContent(
         }
 
         if (!fullscreen) {
-            val leftLine = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-            Canvas(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .size(20.dp),
-            ) {
-                val w = size.width
-                val h = size.height
-                drawLine(leftLine, Offset(w * 0.1f, h * 0.35f), Offset(w * 0.65f, h * 0.9f), 3f, StrokeCap.Round)
-                drawLine(leftLine, Offset(w * 0.1f, h * 0.65f), Offset(w * 0.35f, h * 0.9f), 3f, StrokeCap.Round)
-            }
-            // Größen-Griff als Overlay unten rechts (die Geste selbst erkennt WindowFrame)
-            val lineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-            Canvas(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(20.dp),
-            ) {
-                val w = size.width
-                val h = size.height
-                drawLine(lineColor, Offset(w * 0.9f, h * 0.35f), Offset(w * 0.35f, h * 0.9f), 3f, StrokeCap.Round)
-                drawLine(lineColor, Offset(w * 0.9f, h * 0.65f), Offset(w * 0.65f, h * 0.9f), 3f, StrokeCap.Round)
-            }
+            // Griffe zum Ändern der Größe (die Geste selbst erkennt WindowFrame, die Trefferfläche ist 48 dp groß)
+            ResizeMarkR18(left = true, Modifier.align(Alignment.BottomStart))
+            ResizeMarkR18(left = false, Modifier.align(Alignment.BottomEnd))
         }
+        }
+    }
+}
+
+private fun windowFrameOfR18(view: View): WindowFrame? {
+    var v: View? = view
+    while (v != null && v !is WindowFrame) v = v.parent as? View
+    return v as? WindowFrame
+}
+
+/** Zwei schräge Striche mit hellem oder dunklem Saum, damit sie auf jeder Seite zu sehen sind. */
+@Composable
+private fun ResizeMarkR18(left: Boolean, modifier: Modifier) {
+    val line = MaterialTheme.colorScheme.onSurface
+    val halo = MaterialTheme.colorScheme.surface
+    Canvas(modifier.size(28.dp)) {
+        fun x(f: Float) = size.width * (if (left) 1f - f else f)
+        for ((color, stroke) in listOf(halo to 5.dp.toPx(), line to 2.dp.toPx())) {
+            drawLine(color, Offset(x(0.85f), size.height * 0.25f), Offset(x(0.25f), size.height * 0.85f), stroke, StrokeCap.Round)
+            drawLine(color, Offset(x(0.85f), size.height * 0.6f), Offset(x(0.6f), size.height * 0.85f), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+/** Steht im Reiter „Browser“, solange ein anderes Fenster den Browser zeigt. */
+@Composable
+private fun BrowserElsewhereR18(hasOwnPage: Boolean, onTake: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            "Der Browser ist gerade in einem anderen Fenster offen.",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        if (hasOwnPage) {
+            Text(
+                "Die Seite aus diesem Fenster bleibt als Tab erhalten.",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Button(onClick = onTake, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(if (hasOwnPage) "Seite zurückholen" else "Browser hier öffnen", textAlign = TextAlign.Center)
         }
     }
 }

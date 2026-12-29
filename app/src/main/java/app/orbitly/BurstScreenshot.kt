@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.util.Date
 import java.util.concurrent.Executors
 
@@ -19,9 +22,9 @@ class BurstScreenshot private constructor(
     private val intervalMs: Long,
 ) {
     companion object {
-        @Volatile
-        private var active: BurstScreenshot? = null
+        private var active by mutableStateOf<BurstScreenshot?>(null)
 
+        /** Beobachtbar: Oberflächen in Compose zeichnen sich neu, wenn eine Serie beginnt oder endet. */
         val isRunning: Boolean get() = active != null
 
         /** Startet eine Serie. Gibt false zurück, wenn der Dienst fehlt oder schon eine Serie läuft. */

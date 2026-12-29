@@ -1,5 +1,6 @@
 package app.orbitly
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -23,8 +24,17 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-/** Vollbild-Ansicht des Zwischenablage-Verlaufs mit Suche. */
+/** Vollbild-Ansicht des Zwischenablage-Verlaufs mit Suche. Schließt sich nach dem Kopieren, damit man gleich einfügen kann. */
 class ClipboardActivity : ComponentActivity() {
+    /**
+     * Vom schwebenden Button gestartet (NEW_TASK) kann darunter noch eine andere Orbitly-Seite liegen: Dann den ganzen Stapel
+     * nach hinten legen, damit die App erscheint, in die eingefügt werden soll. Aus den Einstellungen geöffnet geht es dorthin zurück.
+     */
+    private fun closeAfterCopy() {
+        if (intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0) moveTaskToBack(true)
+        finish()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppSettings.load(this)
@@ -55,7 +65,7 @@ class ClipboardActivity : ComponentActivity() {
                             )
                             TextButton(onClick = { finish() }) { Text("Schließen") }
                         }
-                        ClipboardHistory(showSearch = true, limit = 1000)
+                        ClipboardHistory(showSearch = true, limit = 1000, onCopied = { closeAfterCopy() })
                     }
                 }
             }

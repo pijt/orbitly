@@ -10,9 +10,7 @@ import android.os.Looper
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.WebChromeClient
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
 import androidx.core.content.FileProvider
@@ -111,6 +109,26 @@ object BrowserLogic {
     fun tabSubtitle(url: String): String =
         url.substringAfter("://").trimEnd('/').ifBlank { "Leer" }
 
+    /**
+     * Herkunftsseite für einen Download. Wie bei Browsern üblich ohne Anker und Zugangsdaten und nicht von einer
+     * verschlüsselten Seite an eine unverschlüsselte Adresse. null = nichts mitsenden.
+     */
+    fun refererFor(page: String?, target: String): String? {
+        val p = page?.trim().orEmpty().substringBefore('#')
+        if (!isFetchable(p) || p == target.substringBefore('#')) return null
+        if (p.startsWith("https://") && target.startsWith("http://")) return null
+        val scheme = p.substringBefore("://")
+        val rest = p.substringAfter("://")
+        val authority = rest.takeWhile { it != '/' && it != '?' }
+        return scheme + "://" + authority.substringAfterLast('@') + rest.substring(authority.length)
+    }
+
+    /** Lässt sich ein geschlossener Tab zurückholen? Nie bei privaten Tabs, sonst nur mit echter Adresse. */
+    fun canReopen(isPrivate: Boolean, url: String): Boolean = !isPrivate && isFetchable(url)
+
+    /** Zweiter Absturz derselben Seite in kurzer Zeit? Dann nicht wieder von selbst laden (sonst Endlosschleife). */
+    fun crashedAgain(last: Long?, now: Long): Boolean = last != null && now - last < 60_000
+
     /** Desktop-Ansicht umschalten, ohne die übrigen Einstellungen der Seite zu ändern. */
     fun toggleDesktop(site: SiteSettings): SiteSettings = site.copy(desktop = !site.desktop)
 
@@ -138,6 +156,33 @@ class BrowserPermissionAsk(
     val what: List<String>,
     val onDecision: (allow: Boolean) -> Unit,
 )
+
+/** Ein Server verlangt Benutzername und Passwort. [answer] wirkt genau einmal; ohne Benutzer heißt es „Abbrechen“. */
+class BrowserAuthAsk(
+    val owner: BrowserTab,
+    val server: String,
+    val realm: String,
+    val pageUrl: String,
+    val insecure: Boolean,
+    /** Die zuletzt eingegebenen Zugangsdaten hat der Server abgelehnt. */
+    val rejected: Boolean,
+    private val onAnswer: (user: String?, password: String?) -> Unit,
+) {
+    private var done = false
+
+    fun answer(user: String?, password: String?) {
+        if (done) return
+        done = true
+        onAnswer(user, password)
+    }
+
+    /** Dieselbe Anmeldung (etwa mehrere Bilder vom selben Server): eine Eingabe genügt. */
+    fun sameLogin(o: BrowserAuthAsk): Boolean =
+        owner === o.owner && server == o.server && realm == o.realm && pageUrl == o.pageUrl && insecure == o.insecure
+}
+
+/** Gerade geschlossener Tab, der sich noch zurückholen lässt. [wasLast]: Er wurde durch die Startseite ersetzt. */
+data class BrowserClosedTab(val title: String, val url: String, val position: Int, val wasLast: Boolean)
 
 /** Reine Zurück-Logik: was soll ein Zurück als Nächstes tun? */
 enum class BackStep { CUSTOM_VIEW, LINK_MENU, SHEET, PANEL, FIND, WEB_BACK, CLOSE_TAB, NONE }
@@ -175,10 +220,22 @@ object BarPrefs {
     fun tabsAlways(c: Context) = s(c).tabsAlways
 }
 
-/** Verwaltet die Tabs und reicht die Aktionen an den aktuellen Tab weiter. */
+/**
+ * Verwaltet die Tabs und reicht die Aktionen an den aktuellen Tab weiter.
+ * [tabs] enthält nur Tabs des laufenden Modus. Im Privat-Modus warten die normalen Tabs angehalten in [parked];
+ * beim Beenden werden die privaten geschlossen, und die normalen kommen unverändert zurück.
+ */
 class BrowserController(private val context: Context) {
 
     val tabs = mutableStateListOf<BrowserTab>()
+
+    /** Modus, zu dem [tabs] gehört. */
+    var privateMode by mutableStateOf(PrivateMode.active)
+        private set
+    private val parked = ArrayList<BrowserTab>()
+    private var parkedIndex = 0
+    private var paused = false
+    private var destroyed = false
 
     var index by mutableIntStateOf(0)
         private set
@@ -191,44 +248,143 @@ class BrowserController(private val context: Context) {
         private set
     var permissionAsk by mutableStateOf<BrowserPermissionAsk?>(null)
         private set
+    private var jsOwner: BrowserTab? = null
+    private var permissionOwner: BrowserTab? = null
+
+    /** Wartende Server-Anmeldungen; die Oberfläche zeigt die erste. */
+    private val authAsks = mutableStateListOf<BrowserAuthAsk>()
+    val authAsk: BrowserAuthAsk? get() = authAsks.firstOrNull()
+
+    /** Gerade geschlossener Tab; verschwindet nach einigen Sekunden von selbst. */
+    var closedTab by mutableStateOf<BrowserClosedTab?>(null)
+        private set
+    private val forgetClosed = Runnable { closedTab = null }
 
     /** Auswahl-Dialog „Browserdaten löschen“ offen. */
     var clearDialogOpen by mutableStateOf(false)
 
-    /** Beim letzten Beenden offene Tabs; null = nichts anzubieten. */
-    var pendingSession by mutableStateOf<List<String>?>(null)
-        private set
+    private var storedSession by mutableStateOf<List<String>?>(null)
+
+    /** Beim letzten Beenden offene (normale) Tabs; null = nichts anzubieten, so auch im Privat-Modus. */
+    val pendingSession: List<String>? get() = if (privateMode) null else storedSession
 
     private val main = Handler(Looper.getMainLooper())
 
     /** Zeigt einen JS-Dialog. Ein zweiter, während einer offen ist, wird abgelehnt (Seite blockiert nicht). */
-    fun showJsDialog(request: BrowserJsDialog) {
+    fun showJsDialog(request: BrowserJsDialog, owner: BrowserTab? = null) {
         if (jsDialog != null) {
             request.onResult(false, null)
             return
         }
+        jsOwner = owner
         jsDialog = request
     }
 
     fun answerJsDialog(ok: Boolean, text: String?) {
         val d = jsDialog ?: return
         jsDialog = null
+        jsOwner = null
         d.onResult(ok, text)
     }
 
-    fun askPermission(request: BrowserPermissionAsk) {
+    fun askPermission(request: BrowserPermissionAsk, owner: BrowserTab? = null) {
         if (permissionAsk != null) {
             request.onDecision(false)
             return
         }
+        permissionOwner = owner
         permissionAsk = request
     }
 
     fun answerPermission(allow: Boolean) {
         val p = permissionAsk ?: return
         permissionAsk = null
+        permissionOwner = null
         p.onDecision(allow)
     }
+
+    fun askAuth(request: BrowserAuthAsk) { authAsks.add(request) }
+
+    /** Meldet mit den eingegebenen Daten an. Sie gehen nur an den Server und werden hier nicht behalten. */
+    fun answerAuth(user: String, password: String) {
+        val first = authAsk ?: return
+        val same = authAsks.filter { it.sameLogin(first) }
+        authAsks.removeAll(same)
+        same.forEach { it.answer(user, password) }
+    }
+
+    /** Abbrechen gilt für alle wartenden Anmeldungen des Tabs, damit die Seite nicht reihenweise nachfragt. */
+    fun cancelAuth() { authAsk?.let { cancelAuthOf(it.owner) } }
+
+    private fun cancelAuthOf(tab: BrowserTab) {
+        val own = authAsks.filter { it.owner === tab }
+        authAsks.removeAll(own)
+        own.forEach { it.answer(null, null) }
+    }
+
+    /** Beendet offene Rückfragen eines Tabs, der verschwindet. */
+    private fun dropAsks(tab: BrowserTab) {
+        if (jsOwner === tab) answerJsDialog(false, null)
+        if (permissionOwner === tab) answerPermission(false)
+        cancelAuthOf(tab)
+    }
+
+    /** Die Seitenanzeige von [tab] ist abgestürzt; der Tab ersetzt sie selbst. */
+    fun onTabCrashed(tab: BrowserTab) {
+        dropAsks(tab)
+        if (tabs.getOrNull(index) !== tab) return
+        hideCustomView(notifyWeb = false)
+        linkTarget = null
+        barsVisible = true
+    }
+
+    private val modeListener: (Boolean) -> Unit = { on ->
+        if (Looper.myLooper() == Looper.getMainLooper()) switchMode(on) else main.post { switchMode(on) }
+    }
+
+    /** Wechselt den Tab-Satz: Jeder Tab bleibt in dem Modus, in dem er entstand. */
+    private fun switchMode(on: Boolean) {
+        if (destroyed || on == privateMode) return
+        closeTransient()
+        if (on) {
+            parked.addAll(tabs)
+            parkedIndex = index
+            parked.forEach { it.pause() }
+            privateMode = true
+            tabs.clear()
+            tabs.add(createTab())
+            index = 0
+        } else {
+            val closing = tabs.toList()
+            privateMode = false
+            tabs.clear()
+            if (parked.isEmpty()) tabs.add(createTab()) else tabs.addAll(parked)
+            index = parkedIndex.coerceIn(0, tabs.lastIndex)
+            parked.clear()
+            parkedIndex = 0
+            if (!paused) tabs.forEach { it.resume() }
+            closing.forEach { it.destroy() }
+        }
+        BrowserStore.modeChanged()
+    }
+
+    /** Alles, was über der Seite liegt und vom bisherigen Tab-Satz stammt. */
+    private fun closeTransient() {
+        hideCustomView()
+        answerJsDialog(false, null)
+        answerPermission(false)
+        while (authAsk != null) cancelAuth()
+        clearDialogOpen = false
+        linkTarget = null
+        sheet = 0
+        panelOpen = false
+        closeFind()
+        barsVisible = true
+        forgetClosedTab()
+    }
+
+    private fun createTab(started: Boolean = false): BrowserTab =
+        BrowserTab(context, this, isPrivate = privateMode, started = started).also { wire(it) }
 
     /** Leisten durch Scrollen sichtbar (wird von den Tabs gesetzt). */
     var barsVisible by mutableStateOf(true)
@@ -301,6 +457,7 @@ class BrowserController(private val context: Context) {
             when {
                 js != null -> { answerJsDialog(js.type == BrowserJsDialog.ALERT, null); return true }
                 permissionAsk != null -> { answerPermission(false); return true }
+                authAsk != null -> { cancelAuth(); return true }
                 clearDialogOpen -> { clearDialogOpen = false; return true }
             }
         }
@@ -321,10 +478,10 @@ class BrowserController(private val context: Context) {
         }
     }
 
-    /** Schließt einen bestimmten Tab (zum Beispiel per window.close()). */
+    /** Eine Seite schließt ihren Tab selbst (window.close()); dafür gibt es kein „Rückgängig“. */
     fun closeTab(tab: BrowserTab) {
         val i = tabs.indexOf(tab)
-        if (i >= 0) close(i)
+        if (i >= 0) close(i, canUndo = false)
     }
 
     fun onScroll(scrollY: Int, oldScrollY: Int) {
@@ -334,21 +491,28 @@ class BrowserController(private val context: Context) {
     fun showBars() { barsVisible = true }
 
     private fun wire(tab: BrowserTab) {
-        tab.onShowCustom = { v, cb -> onShowCustomView(v, cb) }
-        tab.onHideCustom = { onHideCustomView() }
+        // Geparkte Tabs (anderer Modus) dürfen nichts einblenden: ihre Anfragen gelten als abgelehnt.
+        tab.onShowCustom = { v, cb -> if (tab in tabs) onShowCustomView(v, cb) else cb.onCustomViewHidden() }
+        tab.onHideCustom = { if (tab in tabs) onHideCustomView() }
         tab.onClose = { closeTab(tab) }
         // Seitenanfragen von Paket N. onFileChooser bleibt ungesetzt: der Tab startet dann selbst die FileChooserActivity.
-        tab.onJsDialog = { req ->
+        tab.onJsDialog = dialog@{ req ->
+            if (tab !in tabs) {
+                req.finish(false)
+                return@dialog
+            }
             val type = when (req.kind) {
                 JsDialogRequest.Kind.ALERT -> BrowserJsDialog.ALERT
                 JsDialogRequest.Kind.CONFIRM -> BrowserJsDialog.CONFIRM
                 JsDialogRequest.Kind.PROMPT -> BrowserJsDialog.PROMPT
             }
-            showJsDialog(BrowserJsDialog(type, req.url, req.message, req.defaultValue) { ok, text -> req.finish(ok, text) })
+            showJsDialog(BrowserJsDialog(type, req.url, req.message, req.defaultValue) { ok, text -> req.finish(ok, text) }, tab)
         }
         tab.onPermission = { req ->
-            askPermission(BrowserPermissionAsk(req.origin, req.labels) { allow -> req.answer(allow) })
+            if (tab in tabs) askPermission(BrowserPermissionAsk(req.origin, req.labels) { allow -> req.answer(allow) }, tab)
+            else req.answer(false)
         }
+        tab.onAuth = { req -> if (tab in tabs) askAuth(req) else req.answer(null, null) }
     }
 
     val current: BrowserTab get() = tabs[index]
@@ -371,42 +535,41 @@ class BrowserController(private val context: Context) {
         AdBlocker.load(context)
         BrowserStore.init(context)
         fullscreen = BarPrefs.fullscreenReading(context)
-        tabs.add(BrowserTab(context, this).also { wire(it) })
+        tabs.add(createTab())
         val saved = BrowserLogic.decodeSession(sessionPrefs().getString(SESSION_KEY, null))
-        if (saved.isNotEmpty()) pendingSession = saved
+        if (saved.isNotEmpty()) storedSession = saved
+        PrivateMode.addListener(modeListener)
     }
 
     private fun sessionPrefs() = context.applicationContext.getSharedPreferences("orbitly_browser", Context.MODE_PRIVATE)
 
-    /** Merkt die offenen Tab-Adressen. Solange eine alte Sitzung zur Auswahl steht, wird sie nicht überschrieben. */
+    /** Merkt die Adressen der normalen Tabs, nie die der privaten. Solange eine alte Sitzung zur Auswahl steht, wird sie nicht überschrieben. */
     fun saveSession() {
-        if (pendingSession != null) return
-        val urls = tabs.map { it.currentUrl }
+        if (storedSession != null) return
+        val urls = (if (privateMode) parked else tabs).filter { !it.isPrivate }.map { it.currentUrl }
         sessionPrefs().edit().putString(SESSION_KEY, BrowserLogic.encodeSession(urls)).apply()
     }
 
     /** Öffnet die gemerkten Tabs (der erste ersetzt den leeren Start-Tab). */
     fun restoreSession() {
         val urls = pendingSession ?: return
-        pendingSession = null
+        storedSession = null
         urls.forEachIndexed { i, url -> if (i == 0 && tabs.size == 1) current.load(url) else newTab(url) }
     }
 
     fun dismissSession() {
-        pendingSession = null
+        storedSession = null
         saveSession()
     }
 
     /** Löscht die gewählten Browserdaten. Verlauf und Cookies nur, wenn ausdrücklich gewählt. */
     fun clearBrowserData(opts: ClearOptions) {
         if (opts.history) BrowserStore.clearHistory()
-        if (opts.cookies) {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-        }
+        // Cookies und Seitendaten nur im Modus der offenen Tabs löschen; der andere Modus bleibt unberührt.
+        if (opts.cookies) current.clearCookies()
         if (opts.cache) tabs.forEach { it.webView.clearCache(true) }
         if (opts.siteData) {
-            WebStorage.getInstance().deleteAllData()
+            current.clearSiteStorage()
             val db = WebViewDatabase.getInstance(context)
             db.clearFormData()
             @Suppress("DEPRECATION")
@@ -539,8 +702,7 @@ class BrowserController(private val context: Context) {
             tooManyTabs()
             return
         }
-        val tab = BrowserTab(context, this)
-        wire(tab)
+        val tab = createTab()
         tabs.add(tab)
         index = tabs.lastIndex
         tab.load(url ?: BrowserSettings.startUrl())
@@ -552,13 +714,13 @@ class BrowserController(private val context: Context) {
     private fun noPage() = Toast.makeText(context, "Es ist keine Seite geöffnet.", Toast.LENGTH_SHORT).show()
 
     /** Neues Fenster, das eine Seite öffnen will (zum Beispiel Link mit target=_blank). */
-    fun openPopup(message: Message) {
+    fun openPopup(message: Message, opener: BrowserTab) {
+        if (opener !in tabs) return
         if (tabs.size >= MAX_TABS) {
             tooManyTabs()
             return
         }
-        val tab = BrowserTab(context, this, started = true)
-        wire(tab)
+        val tab = createTab(started = true)
         tabs.add(tab)
         index = tabs.lastIndex
         val transport = message.obj as WebView.WebViewTransport
@@ -570,8 +732,10 @@ class BrowserController(private val context: Context) {
         if (i in tabs.indices) { if (i != index) hideCustomView(); index = i; barsVisible = true }
     }
 
-    fun close(i: Int) {
+    fun close(i: Int, canUndo: Boolean = true) {
         if (i !in tabs.indices) return
+        dropAsks(tabs[i])
+        if (canUndo) rememberClosed(tabs[i], i)
         if (tabs.size == 1) {
             resetLastTab()
             return
@@ -583,6 +747,43 @@ class BrowserController(private val context: Context) {
             i < index -> index - 1
             else -> index.coerceAtMost(tabs.lastIndex)
         }
+    }
+
+    private fun rememberClosed(tab: BrowserTab, position: Int) {
+        forgetClosedTab()
+        val url = tab.currentUrl
+        val wasLast = tabs.size == 1
+        if (!BrowserLogic.canReopen(tab.isPrivate, url)) return
+        if (wasLast && BrowserTexts.sameAddress(url, BrowserSettings.startUrl())) return
+        closedTab = BrowserClosedTab(tab.title, url, position, wasLast)
+        main.postDelayed(forgetClosed, UNDO_MS)
+    }
+
+    private fun forgetClosedTab() {
+        main.removeCallbacks(forgetClosed)
+        closedTab = null
+    }
+
+    /** Holt den zuletzt geschlossenen Tab an seine alte Stelle zurück; die Seite wird neu geladen. */
+    fun undoClose() {
+        val c = closedTab ?: return
+        if (c.wasLast && tabs.size == 1) {
+            forgetClosedTab()
+            current.load(c.url)
+            return
+        }
+        if (tabs.size >= MAX_TABS) {
+            tooManyTabs()
+            return
+        }
+        forgetClosedTab()
+        hideCustomView()
+        val tab = createTab()
+        val at = c.position.coerceIn(0, tabs.size)
+        tabs.add(at, tab)
+        index = at
+        barsVisible = true
+        tab.load(c.url)
     }
 
     /** Letzter Tab: Verlauf, Medien und alle Oberflächen-Zustände zurücksetzen, Startseite laden. */
@@ -640,7 +841,10 @@ class BrowserController(private val context: Context) {
 
     fun downloadUrl(url: String) {
         if (url.isBlank()) { noPage(); return }
-        Downloader.enqueue(context, url, webView.settings.userAgentString, null, null)
+        Downloader.enqueue(
+            context, url, webView.settings.userAgentString, null, null,
+            referer = BrowserLogic.refererFor(currentUrl, url), isPrivate = current.isPrivate,
+        )
     }
 
     /** Spielt eine erkannte Medienadresse im eigenen Player ab (auch Streams wie m3u8). */
@@ -650,26 +854,36 @@ class BrowserController(private val context: Context) {
     }
 
     fun pause() {
+        paused = true
         saveSession()
         tabs.forEach { it.pause() }
     }
 
-    fun resume() = tabs.forEach { it.resume() }
+    fun resume() {
+        paused = false
+        tabs.forEach { it.resume() }
+    }
 
     fun destroy() {
         saveSession()
+        destroyed = true
+        PrivateMode.removeListener(modeListener)
+        forgetClosedTab()
         hideCustomView()
+        while (authAsk != null) cancelAuth()
         jsDialog?.let { it.onResult(false, null) }
         jsDialog = null
         permissionAsk?.let { it.onDecision(false) }
         permissionAsk = null
-        tabs.forEach { it.destroy() }
+        (tabs + parked).forEach { it.destroy() }
         tabs.clear()
+        parked.clear()
     }
 
     companion object {
         const val TAB_SHEET = 4
         private const val MAX_TABS = 10
+        private const val UNDO_MS = 8_000L
         private const val SESSION_KEY = "session_tabs"
         private const val MAX_IMAGE_BYTES = 25L * 1024 * 1024
         private val IO = Executors.newSingleThreadExecutor()

@@ -1,13 +1,19 @@
 package app.orbitly
 
 import androidx.compose.foundation.layout.heightIn
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 /** Einheit der Dateigrößen-Anzeige. */
 enum class FmSizeUnit(val label: String) { AUTO("Automatisch"), KB("KB"), MB("MB"), GB("GB") }
@@ -63,6 +71,17 @@ object FileSettingsLogic {
     /** Ist ein Papierkorb-Eintrag, gelöscht um [deletedAt], bei [days] Tagen Aufbewahrung abgelaufen? Bei days <= 0 nie. */
     fun isTrashExpired(deletedAt: Long, days: Int, now: Long = System.currentTimeMillis()): Boolean =
         days > 0 && deletedAt > 0 && now - deletedAt > days * 86_400_000L
+
+    /** Zugriff auf alle Dateien: ab Android 11 das Sonderrecht [manager], davor (Android 10) die normalen Speicherrechte. */
+    fun filesAllowed(sdk: Int, manager: Boolean, read: Boolean, write: Boolean): Boolean =
+        if (sdk >= 30) manager else read && write
+
+    /**
+     * Android 10: Zeigt das System die Abfrage nicht mehr („Nicht mehr fragen“), endet sie sofort ohne Fenster. Dann führt nur
+     * die App-Info weiter. War vorher noch eine Begründung vorgesehen ([rationaleBefore]), hat man gerade erst abgelehnt.
+     */
+    fun needsAppInfo(granted: Boolean, rationaleBefore: Boolean, rationaleAfter: Boolean): Boolean =
+        !granted && !rationaleBefore && !rationaleAfter
 
     /** Ordner zuerst (true) oder gemischt (false) sortieren; [sorted] muss bereits nach Schlüssel sortiert sein. */
     fun applyFoldersFirst(sorted: List<FileItem>, foldersFirst: Boolean): List<FileItem> =
@@ -110,19 +129,70 @@ object FileSettings {
     internal fun setBool(c: Context, key: String, v: Boolean) { p(c).edit().putBoolean(key, v).apply(); notifyChanged() }
     internal fun setString(c: Context, key: String, v: String) { p(c).edit().putString(key, v).apply(); notifyChanged() }
 
-    /** Hat die App Zugriff auf alle Dateien? (vor Android 11: immer true, dort gilt die normale Speicherberechtigung) */
-    fun allFilesAccess(): Boolean =
-        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
+    /** Rechte für normale Dateien auf Android 10 (mit requestLegacyExternalStorage im Manifest). */
+    private val legacyPermissions = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 
-    /** Öffnet die Systemseite „Zugriff auf alle Dateien“; bei Fehler die allgemeinen Einstellungen. */
+    @Volatile private var app: Context? = null
+
+    /** Merkt den App-Kontext für [allFilesAccess]; ruft [AppSettings.load] beim Start jeder Seite auf. */
+    fun attach(c: Context) { app = c.applicationContext }
+
+    private fun has(permission: String): Boolean =
+        app?.let { ContextCompat.checkSelfPermission(it, permission) == PackageManager.PERMISSION_GRANTED } ?: false
+
+    /** Hat die App Zugriff auf alle Dateien? Ab Android 11 „Zugriff auf alle Dateien“, auf Android 10 die Speicherrechte. */
+    fun allFilesAccess(): Boolean = FileSettingsLogic.filesAllowed(
+        sdk = Build.VERSION.SDK_INT,
+        manager = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager(),
+        read = has(Manifest.permission.READ_EXTERNAL_STORAGE),
+        write = has(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+    )
+
+    private fun activityOf(c: Context): ComponentActivity? {
+        var x: Context? = c
+        while (x is ContextWrapper) {
+            if (x is ComponentActivity) return x
+            x = x.baseContext
+        }
+        return null
+    }
+
+    /** Android 10: fragt die Speicherrechte ab. Schon erteilt, endgültig abgelehnt oder keine Seite offen: App-Info. */
+    private fun requestLegacyAccess(c: Context) {
+        attach(c)
+        val activity = activityOf(c)
+        if (activity == null || allFilesAccess()) {
+            settingsOpenAppInfo(c)
+            return
+        }
+        fun rationale() = legacyPermissions.any { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
+        val before = rationale()
+        var launcher: ActivityResultLauncher<Array<String>>? = null
+        // Eigener Schlüssel je Aufruf: Ein altes Ergebnis (Drehen während der Abfrage) darf nicht hier ankommen.
+        val created = activity.activityResultRegistry.register(
+            "orbitly_storage_" + System.nanoTime(),
+            ActivityResultContracts.RequestMultiplePermissions(),
+        ) { result ->
+            launcher?.unregister()
+            val granted = legacyPermissions.all { result[it] == true }
+            if (FileSettingsLogic.needsAppInfo(granted = granted, rationaleBefore = before, rationaleAfter = rationale())) settingsOpenAppInfo(activity)
+            notifyChanged()
+        }
+        launcher = created
+        created.launch(legacyPermissions)
+    }
+
+    /** Öffnet die Systemseite „Zugriff auf alle Dateien“ (Android 10: die Speicher-Abfrage); bei Fehler die allgemeinen Einstellungen. */
     fun openAllFilesAccess(c: Context) {
+        if (Build.VERSION.SDK_INT < 30) {
+            requestLegacyAccess(c)
+            return
+        }
         fun start(i: Intent): Boolean = try { c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
             catch (e: ActivityNotFoundException) { false } catch (e: SecurityException) { false }
-        if (Build.VERSION.SDK_INT >= 30) {
-            val app = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}"))
-            if (start(app)) return
-            if (start(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))) return
-        }
+        val page = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}"))
+        if (start(page)) return
+        if (start(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))) return
         start(Intent(Settings.ACTION_SETTINGS))
     }
 }
@@ -188,7 +258,7 @@ fun FileSettingsPanel(jumpTo: String? = null) {
             style = MaterialTheme.typography.bodyMedium,
         )
         SettingsHint("Ohne diesen Zugriff sieht der Dateimanager nur Medien und App-Ordner, nicht alle Ordner des Speichers.")
-        if (!allFiles) OutlinedButton(onClick = { FileSettings.openAllFilesAccess(c) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Erlaubnis öffnen") }
+        if (!allFiles) OutlinedButton(onClick = { FileSettings.openAllFilesAccess(c) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (Build.VERSION.SDK_INT >= 30) "Erlaubnis öffnen" else "Erlauben") }
         }
         SettingsGroupBlock(find, "versteckt", spacing = 4.dp) {
         SwitchRow("Versteckte Dateien zeigen", hidden, hint = "Zeigt Dateien und Ordner, deren Name mit einem Punkt beginnt.") { hidden = it; FileSettings.setBool(c, "fm_show_hidden", it) }

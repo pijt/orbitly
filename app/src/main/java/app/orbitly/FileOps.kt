@@ -3,11 +3,14 @@ package app.orbitly
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.IOException
 import java.io.StringReader
 import java.io.StringWriter
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.FileTime
 import java.util.Properties
 
 /** Was bei einem schon vorhandenen Ziel passieren soll. */
@@ -178,6 +181,42 @@ internal fun deleteTree(f: File): Boolean {
     return f.delete() || !lexists(f)
 }
 
+/** Namen für Zwischendateien neben dem Ziel. Reine Logik. */
+object FopSide {
+    /** Längste Namen, die Android-Dateisysteme annehmen (Bytes, nicht Zeichen). */
+    private const val MAX_BYTES = 255
+
+    /** Platz für eine Nummer wie " (12)". */
+    private const val NUMBER_ROOM = 8
+
+    const val NEW = ".neu"
+    const val OLD = ".ersetzt"
+    const val PART = ".part"
+
+    /** Kürzt [name] auf [maxBytes] Bytes; die Endung bleibt, wenn sie kurz ist. */
+    fun fit(name: String, maxBytes: Int): String {
+        if (name.toByteArray().size <= maxBytes) return name
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0 && name.substring(dot).toByteArray().size <= 16) name.substring(dot) else ""
+        var base = name.removeSuffix(ext)
+        while (base.isNotEmpty() && (base + ext).toByteArray().size > maxBytes) {
+            base = base.dropLast(if (base.last().isLowSurrogate()) 2 else 1)
+        }
+        return base + ext
+    }
+
+    /** Freier, versteckter Name neben [name], z. B. ".a.txt.neu". Überschreibt nie etwas Vorhandenes. */
+    fun name(name: String, suffix: String, taken: (String) -> Boolean): String =
+        FileNaming.unique("." + fit(name, MAX_BYTES - 1 - suffix.length - NUMBER_ROOM) + suffix, taken)
+
+    fun file(target: File, suffix: String): File =
+        File(target.parentFile, name(target.name, suffix) { lexists(File(target.parentFile, it)) })
+
+    /** Name im Papierkorb: so kurz, dass auch die zugehörige .trashinfo noch angelegt werden kann. */
+    fun trashName(name: String, taken: (String) -> Boolean): String =
+        FileNaming.unique(fit(name, MAX_BYTES - TrashInfo.infoName("").length - NUMBER_ROOM), taken)
+}
+
 /** Quelle ist nach dem Kopieren komplett, aber das Löschen des Originals schlug fehl. */
 class SourceLeftoverException(msg: String) : IOException(msg)
 
@@ -223,47 +262,49 @@ object FileOps {
         var done = 0
         val total = totalSize(sources)
         val state = Counter(total, sources.size, onProgress)
+        val realDest = File(destDir).canonicalPath
+        val made = HashSet<String>()
         for (src in sources) {
             currentCoroutineContext().ensureActive()
             val from = File(src)
             if (!lexists(from)) { errors += "Nicht gefunden: ${from.name}"; continue }
-            if (from.isDirectory && FileNaming.isInside(src, destDir)) {
+            val realFrom = realPath(from)
+            if (from.isDirectory && !isSymlink(from) && FileNaming.isInside(realFrom, realDest)) {
                 errors += "Ein Ordner kann nicht in sich selbst eingefügt werden: ${from.name}"; continue
             }
             var target = File(destDir, from.name)
-            var backup: File? = null
-            if (target.absolutePath == from.absolutePath) {
+            var replace = false
+            val free = { File(destDir, FileNaming.unique(from.name) { lexists(File(destDir, it)) }) }
+            if (realPath(target) == realFrom) {
                 if (move) { skipped++; continue }
-                target = File(destDir, FileNaming.unique(from.name) { File(destDir, it).exists() })
+                target = free()
+            } else if (target.path in made) {
+                target = free() // gleicher Name aus einem anderen Ordner: das eben Eingefügte nie ersetzen
             } else if (lexists(target)) {
                 when (resolve(FileConflict(src, target.absolutePath, from.isDirectory))) {
                     ConflictChoice.SKIP -> { skipped++; state.skipBytes(sizeOf(from)); continue }
-                    ConflictChoice.RENAME ->
-                        target = File(destDir, FileNaming.unique(from.name) { File(destDir, it).exists() })
+                    ConflictChoice.RENAME -> target = free()
                     ConflictChoice.REPLACE -> {
-                        // Ziel nur beiseite schieben; erst nach Erfolg wird es gelöscht.
-                        val b = File(destDir, FileNaming.unique(".${target.name}.ersetzt") { lexists(File(destDir, it)) })
-                        if (!target.renameTo(b)) { errors += "Ersetzen fehlgeschlagen: ${from.name}"; continue }
-                        backup = b
+                        if (FileNaming.isInside(realPath(target), realFrom)) {
+                            errors += "${from.name}: $REPLACE_PARENT"; continue
+                        }
+                        replace = true
                     }
                 }
             }
             try {
                 state.current = from.name
-                if (move) moveOne(from, target, state) else copyTree(from, target, state)
-                backup?.let { deleteTree(it) }
+                place(from, target, replace, move, state)
+                made += target.path
                 done++
                 if (move) undo += UndoEntry(from = src, to = target.absolutePath)
                 state.itemDone()
             } catch (e: SourceLeftoverException) {
-                // Ziel ist vollständig; Original teils noch da. Ziel behalten.
-                backup?.let { deleteTree(it) }
+                made += target.path // Ziel ist vollständig; Original teils noch da. Ziel behalten.
                 errors += "${from.name}: ${e.message}"
             } catch (e: CancellationException) {
-                rollback(target, backup)
                 throw e
             } catch (e: Exception) {
-                rollback(target, backup)
                 errors += "${from.name}: ${JobErrorText.describe(e)}"
             }
         }
@@ -284,46 +325,102 @@ object FileOps {
         }
     }
 
-    /** Entfernt Halbfertiges am Ziel und stellt das beiseite geschobene Original wieder her. */
-    private fun rollback(target: File, backup: File?) {
-        deleteTree(target)
-        if (backup != null && !backup.renameTo(target)) {
-            // Notfall: Sicherung bleibt unter ihrem Namen erhalten.
-        }
+    private const val REPLACE_PARENT = "Liegt selbst in dem Ordner, der ersetzt würde. Es wurde nichts geändert."
+
+    /** Pfad mit aufgelösten Links im Ordner; der Eintrag selbst wird nicht aufgelöst. */
+    private fun realPath(f: File): String {
+        val a = f.absoluteFile
+        val parent = a.parentFile ?: return a.path
+        return File(parent.canonicalFile, a.name).path
     }
 
-    private suspend fun moveOne(from: File, to: File, st: Counter) {
-        val size = sizeOf(from)
-        if (from.renameTo(to)) { st.add(size); return }
+    /**
+     * Bringt [from] nach [target]. Bei [replace] entsteht das Neue erst vollständig neben dem Ziel, dann wird getauscht.
+     * Beim Verschieben verschwindet die Quelle erst, wenn das Ziel vollständig ist. Nach einem Fehler oder Abbruch
+     * sind Quelle und bisheriges Ziel unverändert.
+     */
+    private suspend fun place(from: File, target: File, replace: Boolean, move: Boolean, st: Counter) {
+        val stage = if (replace) FopSide.file(target, FopSide.NEW) else target
+        if (lexists(stage)) throw IOException("Name existiert schon")
+        if (move) {
+            val size = sizeOf(from)
+            if (from.renameTo(stage)) {
+                if (replace) try {
+                    swapIn(stage, target)
+                } catch (e: IOException) {
+                    if (!stage.renameTo(from)) throw IOException("${e.message} Die zu verschiebende Datei liegt jetzt als „${stage.name}“ im Zielordner.")
+                    throw e
+                }
+                st.add(size)
+                return
+            }
+        }
+        val seen = if (move) HashMap<String, Stamp>() else null
         try {
-            copyTree(from, to, st)
-            if (sizeOf(to) != size) throw IOException("Die Kopie war unvollständig, das Original bleibt erhalten")
+            copyTree(from, stage, st, seen)
+            if (replace) swapIn(stage, target)
         } catch (e: Throwable) {
-            deleteTree(to)
+            // Eine einzelne Datei räumt copyTree selbst auf; hier nur, was sicher von diesem Vorgang stammt.
+            if (replace || from.isDirectory) deleteTree(stage)
             throw e
         }
-        if (!deleteTree(from)) throw SourceLeftoverException("Kopiert, aber das Original ließ sich nicht vollständig löschen und ist noch da")
+        if (seen != null && !deleteCopied(from, seen)) {
+            throw SourceLeftoverException("Kopiert, aber das Original ließ sich nicht vollständig löschen und ist noch da")
+        }
     }
 
-    private suspend fun copyTree(from: File, to: File, st: Counter) {
-        if (isSymlink(from) && (from.isDirectory || !from.exists())) {
+    /** Tauscht das fertige [stage] gegen [target]; scheitert das, liegt das Bisherige wieder an seinem Platz. */
+    private fun swapIn(stage: File, target: File) {
+        val backup = FopSide.file(target, FopSide.OLD)
+        if (!target.renameTo(backup)) throw IOException("Das Vorhandene lässt sich nicht ersetzen und bleibt unverändert.")
+        if (!stage.renameTo(target)) {
+            if (!backup.renameTo(target)) throw IOException("Ersetzen fehlgeschlagen. Das Bisherige liegt jetzt als „${backup.name}“ im selben Ordner.")
+            throw IOException("Ersetzen fehlgeschlagen. Das Vorhandene bleibt unverändert.")
+        }
+        deleteTree(backup)
+    }
+
+    /** Stand einer Datei beim Kopieren; Ordner und Links haben keinen. */
+    private data class Stamp(val length: Long, val modified: Long)
+
+    private val NO_STAMP = Stamp(-1L, -1L)
+
+    private fun isTreeLink(f: File): Boolean = isSymlink(f) && (f.isDirectory || !f.exists())
+
+    private fun stampOf(f: File): Stamp = if (f.isDirectory || isTreeLink(f)) NO_STAMP else Stamp(f.length(), f.lastModified())
+
+    /** Löscht nur, was laut [seen] kopiert wurde und seitdem unverändert ist. false, wenn etwas übrig bleibt. */
+    private fun deleteCopied(f: File, seen: Map<String, Stamp>): Boolean {
+        if (seen[f.path] != stampOf(f)) return false
+        var ok = true
+        if (f.isDirectory && !isSymlink(f)) f.listFiles()?.forEach { if (!deleteCopied(it, seen)) ok = false }
+        return ok && f.delete()
+    }
+
+    /** [seen] (nur beim Verschieben) merkt sich, was kopiert wurde; dann wird auch bis auf den Datenträger geschrieben. */
+    private suspend fun copyTree(from: File, to: File, st: Counter, seen: MutableMap<String, Stamp>? = null) {
+        val stamp = stampOf(from)
+        if (isTreeLink(from)) {
             // Verzeichnis-Link (oder kaputter Link): Link selbst nachbilden, nicht hineinsteigen.
             try {
                 Files.createSymbolicLink(to.toPath(), Files.readSymbolicLink(from.toPath()))
             } catch (e: Exception) {
                 throw IOException("Die Verknüpfung „${from.name}“ lässt sich hier nicht anlegen")
             }
+            seen?.put(from.path, stamp)
             return
         }
         if (from.isDirectory) {
             if (!to.exists() && !to.mkdirs()) throw IOException("Der Ordner konnte nicht angelegt werden")
             for (c in from.listFiles() ?: throw IOException("Ordner nicht lesbar")) {
-                copyTree(c, File(to, c.name), st)
+                copyTree(c, File(to, c.name), st, seen)
             }
+            seen?.put(from.path, stamp)
             return
         }
-        val tmp = File(to.parentFile, to.name + ".part")
+        val tmp = FopSide.file(to, FopSide.PART)
         try {
+            var written = 0L
             from.inputStream().use { i ->
                 tmp.outputStream().use { o ->
                     val buf = ByteArray(BUF)
@@ -332,15 +429,29 @@ object FileOps {
                         val n = i.read(buf)
                         if (n < 0) break
                         o.write(buf, 0, n)
+                        written += n
                         st.add(n.toLong())
                     }
+                    if (seen != null) o.fd.sync()
                 }
             }
+            if (tmp.length() != written) throw IOException("Die Kopie war unvollständig, das Original bleibt erhalten")
+            // Speicher ohne Unterschied zwischen Groß- und Kleinschreibung: „A.txt“ darf „a.txt“ nicht überschreiben.
+            if (lexists(to)) throw IOException("„${to.name}“ gibt es im Ziel schon (Groß- und Kleinschreibung zählt dort nicht)")
             if (!tmp.renameTo(to)) throw IOException("Im Zielordner lässt sich nicht speichern")
             to.setLastModified(from.lastModified())
+            seen?.put(from.path, stamp)
         } finally {
             if (tmp.exists()) tmp.delete()
         }
+    }
+
+    /** Zurückverschieben, auch auf einen anderen Speicher. null bei Erfolg, sonst Fehlertext. Nicht auf dem Hauptthread. */
+    private fun moveBack(from: File, target: File): String? = try {
+        runBlocking { place(from, target, replace = false, move = true, st = Counter(0L, 1) {}) }
+        null
+    } catch (e: Exception) {
+        if (e is SourceLeftoverException) e.message else JobErrorText.describe(e)
     }
 
     /** Verschiebt [paths] in [trashDir]. Rückgängig-Einträge: Papierkorb -> Original. */
@@ -358,10 +469,10 @@ object FileOps {
             if (FileNaming.isInside(trashDir, p) || FileNaming.isInside(p, trashDir)) {
                 errors += "Der Papierkorb selbst lässt sich nicht löschen: ${from.name}"; continue
             }
-            val target = File(dir, FileNaming.unique(from.name) { File(dir, it).exists() })
+            val target = File(dir, FopSide.trashName(from.name) { lexists(File(dir, it)) })
             try {
                 st.current = from.name
-                moveOne(from, target, st)
+                place(from, target, replace = false, move = true, st = st)
                 writeInfo(dir, target.name, from.absolutePath)
                 done++
                 undo += UndoEntry(from = p, to = target.absolutePath)
@@ -392,10 +503,20 @@ object FileOps {
             TrashEntry(
                 name = f.name, trashPath = f.absolutePath,
                 originalPath = parsed?.first,
-                deletedAt = parsed?.second?.takeIf { it > 0 } ?: f.lastModified(),
+                deletedAt = parsed?.second?.takeIf { it > 0 } ?: movedAt(f),
                 isDir = f.isDirectory && !isSymlink(f), size = sizeOf(f),
             )
         }.sortedByDescending { it.deletedAt }
+    }
+
+    /**
+     * Ersatz für ein unbekanntes Löschdatum: wann der Eintrag zuletzt verschoben wurde. Das Änderungsdatum des Inhalts
+     * taugt nicht: Eine alte Datei gälte sofort als abgelaufen und würde endgültig gelöscht.
+     */
+    private fun movedAt(f: File): Long = try {
+        (Files.getAttribute(f.toPath(), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime).toMillis()
+    } catch (e: Exception) {
+        System.currentTimeMillis()
     }
 
     /** Stellt Einträge am Originalort wieder her. Überschreibt nie: belegter Name wird nummeriert. */
@@ -411,11 +532,12 @@ object FileOps {
             val parent = orig.parentFile
             if (parent == null || (!parent.exists() && !parent.mkdirs())) { errors += "Ordner fehlt: ${orig.name}"; continue }
             val target = if (lexists(orig)) File(parent, FileNaming.unique(orig.name) { lexists(File(parent, it)) }) else orig
-            if (item.renameTo(target)) {
+            val problem = moveBack(item, target)
+            if (problem == null) {
                 done++
                 redo += UndoEntry(e.trashPath, target.absolutePath)
                 File(item.parentFile, TrashInfo.infoName(item.name)).delete()
-            } else errors += "Wiederherstellen fehlgeschlagen: ${e.name}"
+            } else errors += "Wiederherstellen fehlgeschlagen: ${e.name}. $problem"
         }
         return OpResult(done, 0, errors, redo)
     }
@@ -440,10 +562,14 @@ object FileOps {
         if (dir.name.isEmpty() || isSymlink(dir) || !dir.isDirectory) return OpResult(0, 0, emptyList(), emptyList())
         val errors = mutableListOf<String>()
         var done = 0
-        for (f in dir.listFiles() ?: emptyArray()) {
-            if (deleteTree(f)) { if (!TrashInfo.isInfoName(f.name)) done++ }
-            else errors += "Löschen fehlgeschlagen: ${f.name}"
+        val (infos, items) = (dir.listFiles() ?: emptyArray()).partition { TrashInfo.isInfoName(it.name) }
+        val kept = HashSet<String>()
+        for (f in items) {
+            if (deleteTree(f)) done++
+            else { errors += "Löschen fehlgeschlagen: ${f.name}"; kept += TrashInfo.infoName(f.name) }
         }
+        // Was liegen bleibt, behält seine Angaben zum Ursprungsort.
+        for (f in infos) if (f.name !in kept) deleteTree(f)
         return OpResult(done, 0, errors, emptyList())
     }
 
@@ -467,19 +593,18 @@ object FileOps {
                 errors += "Ordner fehlt: ${orig.name}"; continue
             }
             val target = if (lexists(orig)) File(parent, FileNaming.unique(orig.name) { lexists(File(parent, it)) }) else orig
-            if (moved.renameTo(target)) {
+            val problem = moveBack(moved, target)
+            if (problem == null) {
                 done++; redo += UndoEntry(e.to, target.absolutePath)
                 File(moved.parentFile, TrashInfo.infoName(moved.name)).delete()
             }
-            else errors += "Rückgängig fehlgeschlagen: ${orig.name}"
+            else errors += "Rückgängig fehlgeschlagen: ${orig.name}. $problem"
         }
         return OpResult(done, 0, errors, redo)
     }
 
     /** Befehlsausführung für Shizuku-Pfade (austauschbar für Tests). */
     private val shizukuExec: (Array<String>) -> Pair<Int, String> = { ShizukuBridge.exec(it) }
-
-    private fun ok(exec: (Array<String>) -> Pair<Int, String>, vararg cmd: String) = exec(arrayOf(*cmd)).first == 0
 
     /**
      * Wie [paste], aber per Shell (Shizuku). Pfade gehen als einzelne Argumente ohne Shell-Auswertung
@@ -498,6 +623,8 @@ object FileOps {
         var skipped = 0
         var done = 0
         val dest = destDir.trimEnd('/')
+        val sh = FopShell(exec)
+        val made = HashSet<String>()
         // Bytes zählen (je Eintrag per du); ist die Größe unbekannt, zählt der Fortschritt Einträge.
         val sizes = LongArray(sources.size)
         for ((i, src) in sources.withIndex()) {
@@ -516,33 +643,41 @@ object FileOps {
             if (i > 0) doneBytes += sizes[i - 1]
             val name = src.trimEnd('/').substringAfterLast('/')
             emit(name, i)
-            if (!ok(exec, "test", "-e", src)) { errors += "Nicht gefunden: $name"; continue }
-            val isDir = ok(exec, "test", "-d", src)
-            if (isDir && FileNaming.isInside(src, dest)) {
-                errors += "Ein Ordner kann nicht in sich selbst eingefügt werden: $name"; continue
-            }
-            var targetName = name
-            val same = src.trimEnd('/') == "$dest/$name"
-            if (same) {
-                if (move) { skipped++; continue }
-                targetName = FileNaming.unique(name) { !ok(exec, "test", "!", "-e", "$dest/$it") }
-            } else if (ok(exec, "test", "-e", "$dest/$name")) {
-                when (resolve(FileConflict(src, "$dest/$name", isDir))) {
-                    ConflictChoice.SKIP -> { skipped++; continue }
-                    ConflictChoice.RENAME ->
-                        targetName = FileNaming.unique(name) { !ok(exec, "test", "!", "-e", "$dest/$it") }
-                    ConflictChoice.REPLACE -> if (!ok(exec, "rm", "-rf", "$dest/$name")) {
-                        errors += "Ersetzen fehlgeschlagen: $name"; continue
+            try {
+                if (!sh.exists(src)) { errors += "Nicht gefunden: $name"; continue }
+                val isDir = sh.ok("test", "-d", src)
+                val realFrom = sh.real(src)
+                if (isDir && FileNaming.isInside(realFrom, sh.real("$dest/x").substringBeforeLast('/'))) {
+                    errors += "Ein Ordner kann nicht in sich selbst eingefügt werden: $name"; continue
+                }
+                var target = "$dest/$name"
+                var replace = false
+                val free = { "$dest/" + FileNaming.unique(name) { sh.exists("$dest/$it") } }
+                if (sh.real(target) == realFrom) {
+                    if (move) { skipped++; continue }
+                    target = free()
+                } else if (target in made) {
+                    target = free() // gleicher Name aus einem anderen Ordner: das eben Eingefügte nie ersetzen
+                } else if (sh.exists(target)) {
+                    when (resolve(FileConflict(src, target, isDir))) {
+                        ConflictChoice.SKIP -> { skipped++; continue }
+                        ConflictChoice.RENAME -> target = free()
+                        ConflictChoice.REPLACE -> {
+                            if (FileNaming.isInside(sh.real(target), realFrom)) { errors += "$name: $REPLACE_PARENT"; continue }
+                            replace = true
+                        }
                     }
                 }
-            }
-            val target = "$dest/$targetName"
-            val r = if (move) exec(arrayOf("mv", "--", src, target)) else exec(arrayOf("cp", "-a", "--", src, target))
-            if (r.first == 0) {
+                made += target
+                when {
+                    replace -> sh.replace(src, target, move)
+                    move -> sh.moveTo(src, target)
+                    else -> sh.copyTo(src, target, verify = false)
+                }
                 done++
                 if (move) undo += UndoEntry(from = src, to = target)
-            } else {
-                errors += "$name: ${JobErrorText.text(r.second.take(200))}"
+            } catch (e: IOException) {
+                errors += "$name: ${JobErrorText.describe(e)}"
             }
         }
         if (sources.isNotEmpty()) doneBytes += sizes.last()
@@ -566,7 +701,8 @@ object FileOps {
         exec: (Array<String>) -> Pair<Int, String> = shizukuExec,
     ): OpResult {
         val dir = trashDir.trimEnd('/')
-        if (!ok(exec, "mkdir", "-p", dir)) return OpResult(0, 0, listOf("Der Papierkorb konnte nicht angelegt werden, es wurde nichts gelöscht"), emptyList())
+        val sh = FopShell(exec)
+        if (!sh.ok("mkdir", "-p", dir)) return OpResult(0, 0, listOf("Der Papierkorb konnte nicht angelegt werden, es wurde nichts gelöscht"), emptyList())
         val errors = mutableListOf<String>()
         val undo = mutableListOf<UndoEntry>()
         var done = 0
@@ -574,19 +710,26 @@ object FileOps {
             currentCoroutineContext().ensureActive()
             val name = p.trimEnd('/').substringAfterLast('/')
             onProgress(OpProgress(i.toLong(), paths.size.toLong(), name, i, paths.size))
-            if (!ok(exec, "test", "-e", p)) { errors += "Nicht gefunden: $name"; continue }
-            if (FileNaming.isInside(dir, p) || FileNaming.isInside(p, dir)) {
-                errors += "Der Papierkorb selbst lässt sich nicht löschen: $name"; continue
-            }
-            val target = "$dir/" + FileNaming.unique(name) { !ok(exec, "test", "!", "-e", "$dir/$it") }
-            val r = exec(arrayOf("mv", "--", p, target))
-            if (r.first == 0) {
-                done++; undo += UndoEntry(p, target)
+            try {
+                if (!sh.exists(p)) { errors += "Nicht gefunden: $name"; continue }
+                if (FileNaming.isInside(dir, p) || FileNaming.isInside(p, dir)) {
+                    errors += "Der Papierkorb selbst lässt sich nicht löschen: $name"; continue
+                }
+                val entry = FopSide.trashName(name) { sh.exists("$dir/$it") }
                 // Best effort: .trashinfo per Shell schreiben (Inhalt als Argument, ohne Shell-Auswertung)
-                exec(arrayOf("sh", "-c", "printf '%s' \"\$1\" > \"\$2\"", "sh",
-                    TrashInfo.format(p, System.currentTimeMillis()), "$dir/" + TrashInfo.infoName(target.substringAfterLast('/'))))
+                fun info() = exec(arrayOf("sh", "-c", "printf '%s' \"\$1\" > \"\$2\"", "sh",
+                    TrashInfo.format(p, System.currentTimeMillis()), "$dir/" + TrashInfo.infoName(entry)))
+                try {
+                    sh.moveTo(p, "$dir/$entry")
+                } catch (e: SourceLeftoverException) {
+                    info()
+                    throw e
+                }
+                done++; undo += UndoEntry(p, "$dir/$entry")
+                info()
+            } catch (e: IOException) {
+                errors += "$name: ${JobErrorText.describe(e)}"
             }
-            else errors += "$name: ${JobErrorText.text(r.second.take(200))}"
         }
         return OpResult(done, 0, errors, undo)
     }
@@ -596,14 +739,19 @@ object FileOps {
         val errors = mutableListOf<String>()
         val redo = mutableListOf<UndoEntry>()
         var done = 0
+        val sh = FopShell(exec)
         for (e in entries.asReversed()) {
             val name = e.from.trimEnd('/').substringAfterLast('/')
-            if (!ok(exec, "test", "-e", e.to)) { errors += "Nicht mehr vorhanden: $name"; continue }
-            val parent = e.from.trimEnd('/').substringBeforeLast('/', "")
-            if (parent.isEmpty() || !ok(exec, "mkdir", "-p", parent)) { errors += "Ordner fehlt: $name"; continue }
-            val target = if (ok(exec, "test", "-e", e.from)) "$parent/" + FileNaming.unique(name) { !ok(exec, "test", "!", "-e", "$parent/$it") } else e.from
-            if (ok(exec, "mv", "--", e.to, target)) { done++; redo += UndoEntry(e.to, target) }
-            else errors += "Rückgängig fehlgeschlagen: $name"
+            try {
+                if (!sh.exists(e.to)) { errors += "Nicht mehr vorhanden: $name"; continue }
+                val parent = e.from.trimEnd('/').substringBeforeLast('/', "")
+                if (parent.isEmpty() || !sh.ok("mkdir", "-p", parent)) { errors += "Ordner fehlt: $name"; continue }
+                val target = "$parent/" + FileNaming.unique(name) { sh.exists("$parent/$it") }
+                sh.moveTo(e.to, target)
+                done++; redo += UndoEntry(e.to, target)
+            } catch (x: IOException) {
+                errors += "Rückgängig fehlgeschlagen: $name. ${JobErrorText.describe(x)}"
+            }
         }
         return OpResult(done, 0, errors, redo)
     }
@@ -641,4 +789,131 @@ object FileOps {
 
     fun rename(path: String, newName: String): String? =
         FileNaming.validate(newName)?.let { return it } ?: LocalFiles.rename(path, newName)
+}
+
+/** Welcher Einhängepunkt gehört zu einem Pfad? Reine Logik über den Text von /proc/self/mountinfo. */
+internal object FopMounts {
+    private val octal = Regex("\\\\([0-7]{3})")
+
+    fun points(mountinfo: String): List<String> = mountinfo.lines().mapNotNull { l ->
+        l.split(' ').getOrNull(4)?.takeIf { it.startsWith("/") }
+            ?.let { p -> octal.replace(p) { it.groupValues[1].toInt(8).toChar().toString() } }
+    }
+
+    fun of(points: List<String>, path: String): String? =
+        points.filter { it == "/" || FileNaming.isInside(it, path) }.maxByOrNull { it.length }
+}
+
+/**
+ * Sichere Bausteine für Shell-Dateioperationen (Shizuku). Jeder Pfad ist ein eigenes Argument, nie Teil eines Befehlstexts.
+ * Fehler kommen als [IOException] mit verständlichem Text; danach sind Quelle und bisheriges Ziel erhalten.
+ */
+internal class FopShell(private val exec: (Array<String>) -> Pair<Int, String>) {
+    private val parents = HashMap<String, String>()
+    private val mounts: List<String> by lazy {
+        val r = exec(arrayOf("cat", "/proc/self/mountinfo"))
+        if (r.first == 0) FopMounts.points(r.second) else emptyList()
+    }
+
+    fun ok(vararg cmd: String): Boolean = exec(arrayOf(*cmd)).first == 0
+
+    private fun run(vararg cmd: String) {
+        val r = exec(arrayOf(*cmd))
+        if (r.first != 0) throw IOException(JobErrorText.shell(r.second))
+    }
+
+    /** Auch kaputte Links zählen. Antwortet die Shell nicht, ist das ein Fehler und kein „gibt es nicht“. */
+    fun exists(path: String): Boolean {
+        for (flag in arrayOf("-e", "-L")) {
+            when (exec(arrayOf("test", flag, path)).first) {
+                0 -> return true
+                1 -> Unit
+                else -> throw IOException("Shizuku antwortet nicht. Bitte prüfen, ob es noch läuft.")
+            }
+        }
+        return false
+    }
+
+    /** Pfad mit aufgelösten Links im Ordner (z. B. /sdcard); der Eintrag selbst wird nicht aufgelöst. */
+    fun real(path: String): String {
+        val p = path.trimEnd('/')
+        val parent = p.substringBeforeLast('/').ifEmpty { "/" }
+        val dir = parents.getOrPut(parent) {
+            val r = exec(arrayOf("readlink", "-f", parent))
+            r.second.removeSuffix("\n").takeIf { r.first == 0 && it.startsWith("/") } ?: parent
+        }
+        return dir.trimEnd('/') + "/" + p.substringAfterLast('/')
+    }
+
+    /** Nur dann ist „mv“ ein reines Umbenennen; sonst kopiert es und löscht dabei Stück für Stück die Quelle. */
+    private fun sameMount(a: String, b: String): Boolean {
+        val m = FopMounts.of(mounts, real(a).substringBeforeLast('/').ifEmpty { "/" })
+        return m != null && m == FopMounts.of(mounts, real(b).substringBeforeLast('/').ifEmpty { "/" })
+    }
+
+    /** Fingerabdruck aus allen Namen und Dateigrößen; null, wenn nicht ermittelbar. */
+    private fun fingerprint(path: String): String? {
+        val r = exec(arrayOf("sh", "-c", FINGERPRINT, "sh", path))
+        return r.second.trim().takeIf { r.first == 0 && it.isNotEmpty() }
+    }
+
+    /** Kopiert nach [to] (noch frei). Halbes wird entfernt. [verify] vergleicht danach Namen und Größen. */
+    fun copyTo(src: String, to: String, verify: Boolean) {
+        try {
+            run("cp", "-a", "--", src, to)
+            if (verify) {
+                val copy = fingerprint(to)
+                if (copy == null || copy != fingerprint(src)) throw IOException("Die Kopie war unvollständig, das Original bleibt erhalten")
+            }
+        } catch (e: IOException) {
+            exec(arrayOf("rm", "-rf", to))
+            throw e
+        }
+    }
+
+    private fun dropSource(src: String) {
+        exec(arrayOf("sync"))
+        if (!ok("rm", "-rf", src)) throw SourceLeftoverException("Kopiert, aber das Original ließ sich nicht vollständig löschen und ist noch da")
+    }
+
+    /** Verschiebt nach [to] (noch frei). Über Speichergrenzen: kopieren, prüfen, erst dann die Quelle löschen. */
+    fun moveTo(src: String, to: String) {
+        if (sameMount(src, to)) { run("mv", "--", src, to); return }
+        copyTo(src, to, verify = true)
+        dropSource(src)
+    }
+
+    /** Ersetzt [target]: Neues vollständig daneben anlegen, prüfen, tauschen. Bei Fehlern bleibt alles, wie es war. */
+    fun replace(src: String, target: String, move: Boolean) {
+        val dir = target.substringBeforeLast('/')
+        val name = target.substringAfterLast('/')
+        val stage = "$dir/" + FopSide.name(name, FopSide.NEW) { exists("$dir/$it") }
+        val backup = "$dir/" + FopSide.name(name, FopSide.OLD) { exists("$dir/$it") }
+        val direct = move && sameMount(src, target)
+        if (direct) run("mv", "--", src, stage) else copyTo(src, stage, verify = true)
+        try {
+            swap(stage, target, backup)
+        } catch (e: IOException) {
+            if (!direct) exec(arrayOf("rm", "-rf", stage))
+            else if (!ok("mv", "--", stage, src)) throw IOException("${e.message} Die zu verschiebende Datei liegt jetzt als „${stage.substringAfterLast('/')}“ im Zielordner.")
+            throw e
+        }
+        exec(arrayOf("rm", "-rf", backup))
+        if (move && !direct) dropSource(src)
+    }
+
+    private fun swap(stage: String, target: String, backup: String) {
+        if (!ok("mv", "--", target, backup)) throw IOException("Das Vorhandene lässt sich nicht ersetzen und bleibt unverändert.")
+        if (!ok("mv", "--", stage, target)) {
+            if (!ok("mv", "--", backup, target)) throw IOException("Ersetzen fehlgeschlagen. Das Bisherige liegt jetzt als „${backup.substringAfterLast('/')}“ im selben Ordner.")
+            throw IOException("Ersetzen fehlgeschlagen. Das Vorhandene bleibt unverändert.")
+        }
+    }
+
+    private companion object {
+        /** Scheitert ein Teilschritt, steht der Pfad im Ergebnis: Quelle und Kopie gelten dann nie als gleich. */
+        const val FINGERPRINT = "if [ -d \"\$1\" ] && [ ! -L \"\$1\" ]; then " +
+            "{ cd \"\$1\" && find . -type f -exec stat -c '%s %n' {} + && find . ! -type f || echo \"Fehler \$1\"; } | sort | cksum; " +
+            "else stat -c '%s' \"\$1\"; fi"
+    }
 }

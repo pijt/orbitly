@@ -198,7 +198,9 @@ interface PickerHost {
     fun captureReady(): Boolean
     fun grab(): Bitmap?
     fun hideButton(hide: Boolean)
-    fun requestCapture()
+
+    /** Fragt nach der Aufnahme-Erlaubnis; [resume] läuft nach dem Erlauben, außer es wurde inzwischen gedreht. */
+    fun requestCapture(resume: () -> Unit)
     fun ocrWholeScreen()
 }
 
@@ -368,10 +370,18 @@ class TextPickerOverlay(
     private val boxes: List<PickBox>,
     private val host: PickerHost,
 ) {
+    companion object {
+        /** Name des Fensters: für die Vorlesefunktion und zum Wiederfinden im Test. */
+        const val WINDOW_TITLE = "Orbitly Textauswahl"
+        private var open: TextPickerOverlay? = null
+    }
+
     private var root: FrameLayout? = null
     private var frame: Bitmap? = null
 
-    fun show() {
+    fun show(startInRegionMode: Boolean = false) {
+        // Nie zwei Auswahl-Ebenen übereinander, z. B. wenn eine nach der Erlaubnis wiederkommt.
+        open?.dismiss()
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val selected = mutableSetOf<Int>()
@@ -462,8 +472,9 @@ class TextPickerOverlay(
         lateinit var regionToggle: Button
         regionToggle = button("Bereich") {
             if (!host.captureReady()) {
-                host.requestCapture()
                 dismiss()
+                // Nach dem Erlauben dieselbe Auswahl wieder zeigen, gleich im Bereichsmodus.
+                host.requestCapture { show(startInRegionMode = true) }
             } else {
                 picker.regionMode = !picker.regionMode
                 regionToggle.text = if (picker.regionMode) "Bereich ✓" else "Bereich"
@@ -473,6 +484,8 @@ class TextPickerOverlay(
                 regionBar.visibility = View.GONE
             }
         }
+
+        if (startInRegionMode && host.captureReady()) regionToggle.performClick()
 
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -545,11 +558,15 @@ class TextPickerOverlay(
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
-        ).also { ScreenPickWindow.alignToScreen(it) }
+        ).also {
+            ScreenPickWindow.alignToScreen(it)
+            it.title = WINDOW_TITLE
+        }
 
         try {
             wm.addView(rootFrame, params)
             root = rootFrame
+            open = this
         } catch (e: RuntimeException) {
             // Überlagerungs-Berechtigung entzogen (SecurityException) oder ungültiges Fenster (BadTokenException)
             root = null
@@ -568,15 +585,18 @@ class TextPickerOverlay(
             return
         }
         if (!host.captureReady()) {
-            host.requestCapture()
             dismiss()
+            host.requestCapture {
+                show()
+                withFrame(block)
+            }
             return
         }
         val r = root ?: return
         r.visibility = View.INVISIBLE
         host.hideButton(true)
         Handler(Looper.getMainLooper()).postDelayed({
-            val bmp = host.grab()
+            val bmp = runCatching { host.grab() }.getOrNull()
             host.hideButton(false)
             r.visibility = View.VISIBLE
             if (root == null) return@postDelayed
@@ -619,6 +639,7 @@ class TextPickerOverlay(
         root?.let { runCatching { wm.removeView(it) } }
         root = null
         frame = null
+        if (open === this) open = null
         OcrEngine.release()
     }
 }

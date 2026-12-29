@@ -19,8 +19,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Woher ein Ausschnitt stammt: linke obere Ecke und Maße des ganzen Bildschirmfotos in dessen Pixeln. */
 data class CropSource(val left: Int, val top: Int, val fullW: Int, val fullH: Int)
@@ -77,7 +76,9 @@ class CropOverlay(
             onBack = { dismiss() }
             addView(cropView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(
-                bar,
+                // Viele Knöpfe bei großer Schrift: Die Leiste scrollt, das Bild behält den größeren Teil.
+                MaxHeightScrollView(context) { (context.resources.displayMetrics.heightPixels * 0.4f).toInt() }
+                    .apply { addView(bar) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
         }
@@ -190,18 +191,29 @@ class CropOverlay(
     }
 }
 
-/** Zeigt den Screenshot abgedunkelt und lässt einen Bereich aufziehen. */
+/**
+ * Zeigt den Screenshot abgedunkelt und lässt einen Bereich aufziehen. Danach sind Ecken und Kanten ziehbar,
+ * Ziehen im Inneren verschiebt, außerhalb beginnt eine neue Auswahl. Rechnung: [ScreenPickCropLogic].
+ */
 private class CropView(context: Context, private val bitmap: Bitmap) : View(context) {
 
     init {
-        contentDescription = "Screenshot. Bereich mit dem Finger aufziehen; ohne Auswahl gilt das ganze Bild."
+        contentDescription = "Screenshot. Bereich mit dem Finger aufziehen, dann an Ecken und Kanten anpassen " +
+            "oder im Inneren verschieben; ohne Auswahl gilt das ganze Bild."
     }
 
+    private val density = context.resources.displayMetrics.density
     private val dim = Paint().apply { color = Color.argb(150, 0, 0, 0) }
     private val border = Paint().apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 3f * context.resources.displayMetrics.density
+        strokeWidth = 3f * density
+    }
+    private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val handleLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(200, 0, 0, 0)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
     }
     private val hintSize = 18f * context.resources.displayMetrics.scaledDensity
     private val hint = Paint().apply {
@@ -213,15 +225,16 @@ private class CropView(context: Context, private val bitmap: Bitmap) : View(cont
     private val smooth = Paint(Paint.FILTER_BITMAP_FLAG)
 
     // Auswahl in Bildpixeln: bleibt beim Drehen und bei jeder Anzeigegröße richtig.
-    private var startX = 0f
-    private var startY = 0f
-    private var endX = 0f
-    private var endY = 0f
-    private var hasSelection = false
+    private var selection: ScreenPickCropBox? = null
+
+    // Laufendes Ziehen
+    private var grip = ScreenPickCropGrip.NEW
+    private var before: ScreenPickCropBox? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var fingerId = -1
 
     private fun fit(): RegionSelectLogic.Fit? = RegionSelectLogic.fitInside(bitmap.width, bitmap.height, width, height)
-
-    private fun selection() = RectF(min(startX, endX), min(startY, endY), max(startX, endX), max(startY, endY))
 
     override fun onDraw(canvas: Canvas) {
         val f = fit() ?: return
@@ -229,7 +242,8 @@ private class CropView(context: Context, private val bitmap: Bitmap) : View(cont
         val image = RectF(f.left, f.top, f.left + bitmap.width * f.scale, f.top + bitmap.height * f.scale)
         canvas.drawBitmap(bitmap, null, image, smooth)
 
-        if (!hasSelection) {
+        val p = selection
+        if (p == null) {
             canvas.drawRect(image, dim)
             val text = "Bereich mit dem Finger aufziehen"
             hint.textSize = hintSize
@@ -238,7 +252,6 @@ private class CropView(context: Context, private val bitmap: Bitmap) : View(cont
             canvas.drawText(text, width / 2f, height / 2f, hint)
             return
         }
-        val p = selection()
         val s = RectF(
             f.left + p.left * f.scale,
             f.top + p.top * f.scale,
@@ -250,52 +263,79 @@ private class CropView(context: Context, private val bitmap: Bitmap) : View(cont
         canvas.drawRect(image.left, s.top, s.left, s.bottom, dim)
         canvas.drawRect(s.right, s.top, image.right, s.bottom, dim)
         canvas.drawRect(s, border)
+        val r = 7f * density
+        for (x in floatArrayOf(s.left, s.centerX(), s.right)) {
+            for (y in floatArrayOf(s.top, s.centerY(), s.bottom)) {
+                if (x == s.centerX() && y == s.centerY()) continue
+                canvas.drawCircle(x, y, r, handleFill)
+                canvas.drawCircle(x, y, r, handleLine)
+            }
+        }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val f = fit() ?: return true
-        val x = ((e.x - f.left) / f.scale).coerceIn(0f, bitmap.width.toFloat())
-        val y = ((e.y - f.top) / f.scale).coerceIn(0f, bitmap.height.toFloat())
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) fingerId = e.getPointerId(0)
+        // Immer dem ersten Finger folgen; hebt er ab, ist das Ziehen zu Ende.
+        val finger = e.findPointerIndex(fingerId)
+        if (finger < 0) return true
+        val x = (e.getX(finger) - f.left) / f.scale
+        val y = (e.getY(finger) - f.top) / f.scale
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                startX = x
-                startY = y
-                endX = x
-                endY = y
-                hasSelection = true
+                before = selection
+                downX = x
+                downY = y
+                grip = ScreenPickCropLogic.gripAt(selection, x, y, TOUCH_DP * density / f.scale)
+                dragTo(x, y)
             }
-            MotionEvent.ACTION_MOVE -> {
-                endX = x
-                endY = y
-            }
-            MotionEvent.ACTION_UP -> {
-                endX = x
-                endY = y
-                // Nur getippt: Es gilt wieder das ganze Bild, und das soll man auch sehen.
-                val s = selection()
-                if (s.width() < MIN_PX || s.height() < MIN_PX) hasSelection = false
+            MotionEvent.ACTION_MOVE -> dragTo(x, y)
+            MotionEvent.ACTION_UP -> endDrag(x, y)
+            MotionEvent.ACTION_POINTER_UP -> if (e.getPointerId(e.actionIndex) == fingerId) endDrag(x, y)
+            MotionEvent.ACTION_CANCEL -> {
+                selection = before
+                fingerId = -1
             }
         }
         invalidate()
         return true
     }
 
+    private fun dragTo(x: Float, y: Float) {
+        selection = ScreenPickCropLogic.drag(
+            grip = grip,
+            start = before,
+            downX = downX,
+            downY = downY,
+            x = x,
+            y = y,
+            w = bitmap.width.toFloat(),
+            h = bitmap.height.toFloat(),
+            minSize = MIN_PX.toFloat(),
+        )
+    }
+
+    private fun endDrag(x: Float, y: Float) {
+        dragTo(x, y)
+        fingerId = -1
+        // Nur daneben getippt: Es gilt wieder das ganze Bild, und das soll man auch sehen.
+        if (selection?.let { ScreenPickCropLogic.isTooSmall(it, MIN_PX.toFloat()) } == true) selection = null
+    }
+
     /** Der gewählte Ausschnitt oder null, wenn nichts oder etwas Winziges gewählt ist. */
     fun selectedBitmap(): Bitmap? {
-        if (!hasSelection) return null
-        val s = selection()
+        val s = selection ?: return null
         val left = s.left.toInt().coerceIn(0, bitmap.width - 1)
         val top = s.top.toInt().coerceIn(0, bitmap.height - 1)
-        val right = s.right.toInt().coerceIn(left + 1, bitmap.width)
-        val bottom = s.bottom.toInt().coerceIn(top + 1, bitmap.height)
-        if (right - left < MIN_PX || bottom - top < MIN_PX) return null
+        val right = s.right.roundToInt().coerceIn(left + 1, bitmap.width)
+        val bottom = s.bottom.roundToInt().coerceIn(top + 1, bitmap.height)
+        if (ScreenPickCropLogic.isTooSmall(s, MIN_PX.toFloat())) return null
         return Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
     }
 
     /** Der gewählte Bereich in Pixeln des ganzen Bildschirms (gerade Maße) oder null, wenn nichts Brauchbares gewählt ist. */
     fun selectedRegion(source: CropSource): RecordingLogic.Region? {
-        if (!hasSelection) return null
-        val s = selection()
+        val s = selection ?: return null
         return RecordingLogic.alignRegion(
             source.left + s.left.toInt(),
             source.top + s.top.toInt(),
@@ -308,5 +348,8 @@ private class CropView(context: Context, private val bitmap: Bitmap) : View(cont
 
     private companion object {
         const val MIN_PX = 10
+
+        /** Reichweite der Griffe um Ecken und Kanten: zusammen 48 dp. */
+        const val TOUCH_DP = 24f
     }
 }

@@ -37,6 +37,11 @@ object FileOpTracker {
     var running by mutableStateOf(false)
         private set
 
+    /** Beim Start war der Privat-Modus an: Die Benachrichtigung nennt dann bis zum Ende keine Namen. */
+    @Volatile
+    var discreet = false
+        private set
+
     /** Ergebnis der letzten Operation; null bei Abbruch oder solange noch keine lief. */
     var lastResult by mutableStateOf<OpResult?>(null)
         private set
@@ -62,6 +67,7 @@ object FileOpTracker {
     ): Boolean {
         if (running) return false
         running = true
+        discreet = PrivateMode.active
         this.title = title
         progress = null
         lastResult = null
@@ -153,7 +159,7 @@ class FileOpService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val p = FileOpTracker.progress
-        val text = if (p == null) "Wird vorbereitet …" else listOf(p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+        val text = if (p == null) "Wird vorbereitet …" else JobNotice.progress(p, FileOpTracker.discreet || PrivateMode.active)
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(FileOpTracker.title.ifEmpty { "Dateioperation" })

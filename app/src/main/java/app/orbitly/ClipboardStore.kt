@@ -155,9 +155,42 @@ object ClipboardStore {
         version++
     }
 
-    fun delete(id: Long) {
+    /** Löscht einen Eintrag und gibt ihn zurück, damit [restore] ihn wiederherstellen kann (null, wenn es ihn nicht gibt). */
+    fun delete(id: Long): ClipEntry? {
+        val db = helper?.writableDatabase ?: return null
+        val key = arrayOf(id.toString())
+        val old = db.query("clips", arrayOf("text", "created", "pinned"), "id = ?", key, null, null, null).use {
+            if (it.moveToFirst()) ClipEntry(id = id, text = it.getString(0), created = it.getLong(1), pinned = it.getInt(2) != 0) else null
+        }
+        db.delete("clips", "id = ?", key)
+        version++
+        return old
+    }
+
+    /**
+     * Holt einen gerade gelöschten Eintrag zurück: gleiche Stelle, gleiche Anheftung. Wurde derselbe Text inzwischen neu kopiert,
+     * bleibt der neue Eintrag (jeder Text steht nur einmal im Verlauf) und übernimmt die Anheftung.
+     */
+    fun restore(entry: ClipEntry) {
         val db = helper?.writableDatabase ?: return
-        db.delete("clips", "id = ?", arrayOf(id.toString()))
+        db.beginTransaction()
+        try {
+            val again = db.query("clips", arrayOf("id"), "text = ?", arrayOf(entry.text), null, null, null).use { it.moveToFirst() }
+            if (!again) {
+                val values = ContentValues().apply {
+                    put("id", entry.id)
+                    put("text", entry.text)
+                    put("created", entry.created)
+                    put("pinned", if (entry.pinned) 1 else 0)
+                }
+                db.insertOrThrow("clips", null, values)
+            } else if (entry.pinned) {
+                db.update("clips", ContentValues().apply { put("pinned", 1) }, "text = ?", arrayOf(entry.text))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         version++
     }
 

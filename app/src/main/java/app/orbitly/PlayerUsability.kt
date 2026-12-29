@@ -36,6 +36,14 @@ object PlayerPlayPause {
         suppressed = player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
     )
 
+    /**
+     * Nach einem Fehler steht der Player still: Springen und Titelwechsel blieben ohne Wirkung.
+     * Bereitet ihn dann neu vor; sonst passiert nichts.
+     */
+    fun wake(player: Player) {
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+    }
+
     /** Schaltet um; liefert true, wenn danach gespielt werden soll. */
     fun toggle(player: Player): Boolean {
         if (showsPause(player)) {
@@ -49,6 +57,65 @@ object PlayerPlayPause {
         }
         player.play()
         return true
+    }
+}
+
+/** Knöpfe, die im Querformat neben Zurück, Wiedergabe und „Mehr“ in der Zeile stehen können. */
+enum class PlayerBarItem { AB_LOOP, SEEK_BACK, PREVIOUS, NEXT, SEEK_FORWARD, SUBTITLE, SPEED, ROTATE, LOCK }
+
+/**
+ * Reine Logik der flachen Steuerleiste im Querformat: Zeitleiste und genau eine Knopfzeile. Was nicht
+ * in die Zeile passt (schmales Display, große Schrift), steht stattdessen in „Mehr“. Maße in dp.
+ */
+object PlayerBarLogic {
+    /** Ab dieser Restbreite lohnt sich der Titel in der Zeile. */
+    const val TITLE_MIN = 96f
+
+    /** Wichtigstes zuerst; Paare erscheinen nur gemeinsam. */
+    private val PRIORITY = listOf(
+        listOf(PlayerBarItem.AB_LOOP),
+        listOf(PlayerBarItem.SEEK_BACK, PlayerBarItem.SEEK_FORWARD),
+        listOf(PlayerBarItem.PREVIOUS, PlayerBarItem.NEXT),
+        listOf(PlayerBarItem.SPEED),
+        listOf(PlayerBarItem.SUBTITLE),
+        listOf(PlayerBarItem.LOCK),
+        listOf(PlayerBarItem.ROTATE),
+    )
+
+    fun flat(screenWidthDp: Int, screenHeightDp: Int): Boolean = screenWidthDp > screenHeightDp
+
+    /** Großzügig geschätzte Breite eines Textknopfs mit [chars] Zeichen (Innenabstand 2 × 12). */
+    fun textWidth(chars: Int, fontScale: Float, min: Float): Float = maxOf(min, 24f + chars * 8f * fontScale)
+
+    /** Breite eines Symbolknopfs. */
+    fun symbolWidth(fontScale: Float, min: Float): Float = maxOf(min, 24f + 22f * fontScale)
+
+    fun itemWidth(item: PlayerBarItem, fontScale: Float, min: Float): Float = when (item) {
+        PlayerBarItem.AB_LOOP, PlayerBarItem.SPEED -> textWidth(5, fontScale, min)
+        PlayerBarItem.SEEK_BACK, PlayerBarItem.SEEK_FORWARD -> textWidth(5, fontScale, min)
+        PlayerBarItem.SUBTITLE -> textWidth(10, fontScale, min)
+        PlayerBarItem.ROTATE -> textWidth(6, fontScale, min)
+        PlayerBarItem.PREVIOUS, PlayerBarItem.NEXT, PlayerBarItem.LOCK -> symbolWidth(fontScale, min)
+    }
+
+    /** Welche der vorhandenen Knöpfe ([offered]) in [width] passen. */
+    fun visible(width: Float, offered: Set<PlayerBarItem>, fontScale: Float, min: Float): Set<PlayerBarItem> {
+        var left = width
+        val out = LinkedHashSet<PlayerBarItem>()
+        for (group in PRIORITY) {
+            val items = group.filter { it in offered }
+            val need = items.sumOf { itemWidth(it, fontScale, min).toDouble() }.toFloat()
+            if (items.isEmpty() || need > left) continue
+            left -= need
+            out += items
+        }
+        return out
+    }
+
+    /** Breite für den Titel neben den Knöpfen; 0 = kein Platz (er steht immer auch oben in „Mehr“). */
+    fun titleWidth(width: Float, shown: Set<PlayerBarItem>, fontScale: Float, min: Float): Float {
+        val rest = width - shown.sumOf { itemWidth(it, fontScale, min).toDouble() }.toFloat()
+        return if (rest >= TITLE_MIN) rest else 0f
     }
 }
 

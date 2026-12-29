@@ -99,10 +99,9 @@ object HlsPlaylist {
         return n + if (fragmentedMp4) ".mp4" else ".ts"
     }
 
-    const val MSG_ENCRYPTED =
-        "Dieser Stream ist verschlüsselt (%s) und kann nicht heruntergeladen werden."
-    const val MSG_LIVE = "Das ist ein Live-Stream ohne Ende. Er kann nicht heruntergeladen werden."
-    const val MSG_BYTERANGE = "Dieser Stream nutzt Byte-Bereiche in Segmenten. Das wird nicht unterstützt."
-    const val MSG_INVALID = "Die Wiedergabeliste ist kein gültiger HLS-Stream."
+    const val MSG_ENCRYPTED = "Dieses Video ist verschlüsselt und kann nicht heruntergeladen werden."
+    const val MSG_LIVE = "Das ist eine laufende Live-Übertragung. Sie kann nicht heruntergeladen werden."
+    const val MSG_BYTERANGE = "Dieses Video liegt in einer Form vor, die die App nicht herunterladen kann."
+    const val MSG_INVALID = "Unter dieser Adresse wurde kein Video gefunden. Bitte die Seite neu laden und noch einmal versuchen."
     const val MAX_SEGMENTS = 20_000
 }

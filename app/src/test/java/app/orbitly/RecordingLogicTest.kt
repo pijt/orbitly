@@ -76,6 +76,15 @@ class RecordingLogicTest {
     }
 
     @Test
+    fun starthinweisNenntDenWegDerWirklichGeht() {
+        assertTrue(RecordingLogic.startHint(true).contains("„Aufnahme stoppen“"))
+        val ohne = RecordingLogic.startHint(false)
+        assertTrue(ohne.contains("Einstellungen"))
+        assertFalse(ohne.contains("Statusleiste"))
+        assertFalse(RecordingLogic.savedText("Aufnahme", false).contains("Benachrichtigung"))
+    }
+
+    @Test
     fun tonPlan() {
         assertEquals(RecordingLogic.AudioPlan.NONE, RecordingLogic.audioPlan(false, true))
         assertEquals(RecordingLogic.AudioPlan.NONE, RecordingLogic.audioPlan(false, false))

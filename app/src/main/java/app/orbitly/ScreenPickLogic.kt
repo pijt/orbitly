@@ -34,6 +34,7 @@ enum class ScreenPickMenuItem(val label: String) {
     COPY_TEXT("Text kopieren"),
     SHARE_TEXT("Text teilen"),
     SEARCH("Suchen"),
+    MORE("Mehr"),
     AS_SCREENSHOT("Als Screenshot"),
     SAVE_IMAGE("Bild speichern"),
     COPY_IMAGE("Bild kopieren"),
@@ -119,13 +120,32 @@ object ScreenPickLogic {
 
     /** Menüeinträge je Art des Ziels. */
     fun menuFor(kind: ScreenPickKind): List<ScreenPickMenuItem> = when (kind) {
-        ScreenPickKind.TEXT -> listOf(ScreenPickMenuItem.COPY_TEXT, ScreenPickMenuItem.SHARE_TEXT, ScreenPickMenuItem.SEARCH)
+        ScreenPickKind.TEXT -> listOf(
+            ScreenPickMenuItem.COPY_TEXT,
+            ScreenPickMenuItem.SHARE_TEXT,
+            ScreenPickMenuItem.SEARCH,
+            ScreenPickMenuItem.MORE,
+        )
         ScreenPickKind.IMAGE -> listOf(
             ScreenPickMenuItem.AS_SCREENSHOT,
             ScreenPickMenuItem.SAVE_IMAGE,
             ScreenPickMenuItem.COPY_IMAGE,
             ScreenPickMenuItem.SHARE_IMAGE,
         )
+    }
+
+    /**
+     * Liest bis zu [attempts] Mal, solange nichts kommt und [stopped] nicht gilt. Während eines Fensterwechsels
+     * gibt die Bedienungshilfe kurz gar nichts her; dann hilft ein zweiter Versuch nach [pause].
+     */
+    fun <T> readUntilFound(attempts: Int, stopped: () -> Boolean, pause: () -> Unit, read: () -> List<T>): List<T> {
+        for (i in 0 until attempts) {
+            if (i > 0) pause()
+            if (stopped()) return emptyList()
+            val found = read()
+            if (found.isNotEmpty()) return found
+        }
+        return emptyList()
     }
 
     /** Suchadresse aus einer Vorlage mit %s (wie die Browser-Suchmaschine). */

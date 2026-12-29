@@ -9,11 +9,14 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
+import android.widget.Toast
 import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -53,6 +56,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -97,9 +103,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -107,9 +115,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -360,6 +370,8 @@ private fun Modifier.pinchPan(onGesture: (centroid: Offset, pan: Offset, zoom: F
 
 /** Eingebauter Betrachter für Bilder, PDF, Video und Musik. */
 class ViewerActivity : ComponentActivity() {
+    /** Löschen über den System-Papierkorb; hält auch den Stand für „Rückgängig“ aus dem Papierkorb des Dateimanagers. */
+    private val trash = GalleryTrashHost(activity = this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -421,7 +433,17 @@ class ViewerActivity : ComponentActivity() {
             FloatTheme {
                 Surface(Modifier.fillMaxSize()) {
                     when (kind) {
-                        Kind.IMAGE -> ImageGallery(uri, name, siblings, { displayName(it) }) { finish() }
+                        Kind.IMAGE -> ImageGallery(
+                            startUri = uri,
+                            startName = name,
+                            allSiblings = siblings,
+                            nameOf = { displayName(it) },
+                            model = trash.model,
+                            onShare = { shareImage(it) },
+                            onDelete = { image, target -> deleteImage(uri = image, target = target) },
+                            onUndo = { undoDelete() },
+                            onClose = { finish() },
+                        )
                         Kind.PDF -> Framed(name, { finish() }) { PdfViewer(uri) }
                         Kind.TEXT -> Framed(name, { onBackPressedDispatcher.onBackPressed() }) { TextEditorScreen(uri) }
                         Kind.VIDEO, Kind.AUDIO -> MediaPlayerScreen(this, uri, name, kind == Kind.AUDIO) { finish() }
@@ -450,9 +472,97 @@ class ViewerActivity : ComponentActivity() {
         return fromProvider ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Datei"
     }
 
-    /** Geschwister-Bilder: EXTRA_SIBLINGS (Uri-Strings) oder, bei file://, der Ordner. Sonst nur das Bild selbst. */
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun shareImage(uri: Uri) {
+        runCatching {
+            // file:// darf nicht an andere Apps gehen, deshalb über den FileProvider.
+            val shared = if (uri.scheme == "file") {
+                FileProvider.getUriForFile(this, "$packageName.files", File(uri.path.orEmpty()))
+            } else {
+                uri
+            }
+            val mime = contentResolver.getType(shared)?.takeIf { it.startsWith("image/") } ?: "image/*"
+            GalleryStore.shareUris(uris = listOf(shared), mime = mime)?.let { startActivity(it) }
+        }.onFailure { toast("Teilen hat nicht geklappt. Vielleicht wurde das Bild verschoben oder gelöscht.") }
+    }
+
+    private fun startTrash(uris: List<String>, trash: Boolean) {
+        if (!this.trash.start(uris = uris, trash = trash)) toast("Die vorige Anfrage läuft noch. Bitte versuche es gleich noch einmal.")
+    }
+
+    private fun deleteImage(uri: Uri, target: ViewerDeleteTarget) {
+        val key = uri.toString()
+        val model = trash.model
+        if (target is ViewerDeleteTarget.Media && target.trash) {
+            startTrash(uris = listOf(key), trash = true)
+            return
+        }
+        lifecycleScope.launch {
+            // Einmal begonnen, läuft das Löschen zu Ende, damit Anzeige und Datei zusammenpassen.
+            val undo: List<UndoEntry>? = withContext(Dispatchers.IO + NonCancellable) {
+                when (target) {
+                    is ViewerDeleteTarget.Media ->
+                        if (GalleryStore.deleteForever(resolver = contentResolver, uris = listOf(key)).isEmpty()) emptyList() else null
+                    is ViewerDeleteTarget.LocalFile -> {
+                        val paths = listOf(target.path)
+                        val r = if (target.trashDir != null) FileOps.trash(paths, target.trashDir) else FileOps.deletePermanently(LocalFiles, paths)
+                        if (r.done == 1) r.undo else null
+                    }
+                }
+            }
+            when {
+                undo == null -> toast(GalleryLogic.deleteResult(deleted = 0, failed = 1))
+                undo.isEmpty() -> {
+                    model.gone = model.gone + key
+                    toast(GalleryLogic.deleteResult(deleted = 1, failed = 0))
+                }
+                else -> {
+                    model.undoUris = listOf(key)
+                    model.undoFiles = undo
+                    model.gone = model.gone + key
+                    model.note = GalleryNote(text = GalleryLogic.deleteResult(deleted = 1, failed = 0, trash = true), undo = true)
+                }
+            }
+        }
+    }
+
+    private fun undoDelete() {
+        val model = trash.model
+        val uris = model.undoUris
+        val files = model.undoFiles
+        if (uris.isEmpty()) return
+        if (files.isEmpty()) {
+            startTrash(uris = uris, trash = false)
+            return
+        }
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO + NonCancellable) { FileOps.undo(files) }
+            if (r.errors.isNotEmpty()) {
+                toast(GalleryLogic.restoreResult(restored = 0, failed = 1))
+                return@launch
+            }
+            model.undoUris = emptyList()
+            model.undoFiles = emptyList()
+            val renamed = r.undo.firstOrNull { it.to != files.first().from }
+            if (renamed == null) {
+                model.gone = model.gone - uris.toSet()
+                model.jumpTo = uris.first()
+                model.note = GalleryNote(text = GalleryLogic.restoreResult(restored = 1, failed = 0), undo = false)
+            } else {
+                toast("Wiederhergestellt als „${File(renamed.to).name}“, weil der alte Name schon vergeben ist.")
+            }
+        }
+    }
+
+    /**
+     * Geschwister-Bilder in der Reihenfolge des Aufrufers: [EXTRA_SIBLINGS] (Uri-Strings) oder bei langen Listen
+     * [PlaylistHandoff.EXTRA_TOKEN]; bei file:// sonst der Ordner. Fehlt alles, nur das Bild selbst.
+     */
     private fun imageSiblings(uri: Uri): List<Uri> {
-        val extra = intent.getStringArrayListExtra(EXTRA_SIBLINGS)
+        // Liste per Token nur, wenn das geöffnete Bild darin steht (die Activity ist auch von außen aufrufbar).
+        val extra: List<String>? = intent.getStringArrayListExtra(EXTRA_SIBLINGS)
+            ?: PlaylistHandoff.get(intent.getStringExtra(PlaylistHandoff.EXTRA_TOKEN))?.uris?.takeIf { uri.toString() in it }
         if (!extra.isNullOrEmpty()) {
             val list = extra.map { Uri.parse(it) }
             return if (uri in list) list else listOf(uri) + list
@@ -479,7 +589,10 @@ class ViewerActivity : ComponentActivity() {
     companion object {
         val TEXT_EXTENSIONS: Set<String> get() = OpenType.TEXT_EXTENSIONS
 
-        /** Optional: ArrayList<String> mit Uri-Strings der Bilder des Ordners (Aufrufer gewährt Leserechte, z. B. per ClipData). */
+        /**
+         * Optional: ArrayList<String> mit Uri-Strings der Bilder des Ordners (Aufrufer gewährt Leserechte, z. B. per ClipData).
+         * Lange Listen besser über [PlaylistHandoff.put] und [PlaylistHandoff.EXTRA_TOKEN].
+         */
         const val EXTRA_SIBLINGS = "app.orbitly.viewer.SIBLINGS"
     }
 }
@@ -543,12 +656,77 @@ private fun decodeImage(context: Context, uri: Uri): LoadedImage {
     return LoadedImage(bmp.asImageBitmap(), null, bmp.width, bmp.height)
 }
 
-/** Bild mit Blättern in Geschwister-Dateien des Ordners (falls bekannt). */
+/** Was „Löschen“ mit [uri] machen würde; null = nicht löschbar (fremder Anbieter, kein Schreibrecht). Nicht auf dem Hauptthread aufrufen. */
+private fun viewerDeleteTarget(context: Context, uri: Uri): ViewerDeleteTarget? {
+    val segments = uri.pathSegments
+    if (ViewerDeleteLogic.isMediaItem(scheme = uri.scheme, authority = uri.authority, segments = segments)) {
+        return ViewerDeleteTarget.Media(trash = GalleryStore.hasTrash)
+    }
+    val volumes = StorageRoots.volumes(context).map { it.path }
+    val path = ViewerDeleteLogic.sharedPath(
+        scheme = uri.scheme,
+        authority = uri.authority,
+        segments = segments,
+        ownAuthority = "${context.packageName}.files",
+        externalRoot = LocalFiles.root,
+        volumes = volumes,
+    ) ?: return null
+    val file = File(path)
+    val mayWrite = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else file.parentFile?.canWrite() == true
+    if (!mayWrite || !file.isFile) return null
+    // Wie im Dateimanager: Papierkorb nur, wenn er eingeschaltet ist und die Datei nicht schon darin liegt.
+    val useTrash = FileSettings.trashEnabled(context) && !StorageLogic.isInTrash(path)
+    val trashDir = if (useTrash) StorageLogic.trashDir(StorageLogic.volumeFor(path, volumes) ?: LocalFiles.root) else null
+    return ViewerDeleteTarget.LocalFile(path = path, trashDir = trashDir)
+}
+
+/** Statt eines Bildes, wenn das letzte gelöscht wurde und sich noch zurückholen lässt. */
+@Composable
+private fun ViewerDeletedPage(onUndo: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Das Bild liegt im Papierkorb.", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text("Weitere Bilder gibt es hier nicht.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Button(onClick = onUndo, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rückgängig") }
+    }
+}
+
+/** Bild mit Blättern in Geschwister-Dateien des Ordners (falls bekannt), Teilen und Löschen. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ImageGallery(startUri: Uri, startName: String, siblings: List<Uri>, nameOf: (Uri) -> String, onClose: () -> Unit) {
-    var index by rememberSaveable { mutableIntStateOf(siblings.indexOf(startUri).coerceAtLeast(0)) }
-    val current = siblings.getOrElse(index) { startUri }
+private fun ImageGallery(
+    startUri: Uri,
+    startName: String,
+    allSiblings: List<Uri>,
+    nameOf: (Uri) -> String,
+    model: GalleryTrashModel,
+    onShare: (Uri) -> Unit,
+    onDelete: (Uri, ViewerDeleteTarget) -> Unit,
+    onUndo: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val gone = model.gone
+    val siblings = remember(allSiblings, gone) { if (gone.isEmpty()) allSiblings else allSiblings.filterNot { it.toString() in gone } }
+    if (siblings.isEmpty()) {
+        if (model.undoUris.isEmpty()) LaunchedEffect(Unit) { onClose() }
+        else Framed("Bild gelöscht", onClose) { ViewerDeletedPage(onUndo = onUndo) }
+        return
+    }
+    var savedIndex by rememberSaveable { mutableIntStateOf(allSiblings.indexOf(startUri).coerceAtLeast(0)) }
+    // Nach dem Löschen rückt das nächste Bild an dieselbe Stelle; war es das letzte, gilt das davor.
+    var index by remember(siblings) { mutableIntStateOf(savedIndex.coerceIn(0, siblings.size - 1)) }
+    LaunchedEffect(index) { savedIndex = index }
+    val jumpTo = model.jumpTo
+    LaunchedEffect(jumpTo, siblings) {
+        if (jumpTo != null) {
+            siblings.indexOfFirst { it.toString() == jumpTo }.takeIf { it >= 0 }?.let { index = it }
+            model.jumpTo = null
+        }
+    }
+    val current = siblings[index.coerceIn(0, siblings.size - 1)]
     val name = if (current == startUri) startName else nameOf(current)
     var slideshow by rememberSaveable { mutableStateOf(false) }
     // Intervall gilt nur, solange die Seite offen ist (wird nicht dauerhaft gespeichert)
@@ -569,6 +747,12 @@ private fun ImageGallery(startUri: Uri, startName: String, siblings: List<Uri>, 
     val position = if (siblings.size > 1) "(${index + 1}/${siblings.size})" else ""
     // Zurück schrittweise: erst Zoom (im Bild selbst), dann Diashow, dann Bildinfo, erst danach schließen.
     BackHandler(enabled = slideshow || showInfo) { if (slideshow) slideshow = false else showInfo = false }
+    // Je Bild ein eigener Zustand: Nach dem Blättern darf nie noch das Ziel des vorigen Bildes gelten.
+    var deleteTarget by remember(current) { mutableStateOf<ViewerDeleteTarget?>(null) }
+    LaunchedEffect(current) {
+        deleteTarget = withContext(Dispatchers.IO) { runCatching { viewerDeleteTarget(context, current) }.getOrNull() }
+    }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     // Während der Diashow bleibt der Bildschirm an.
     val rootView = LocalView.current
     DisposableEffect(slideshow) {
@@ -609,7 +793,44 @@ private fun ImageGallery(startUri: Uri, startName: String, siblings: List<Uri>, 
                 if (inf == null) Text("Bildinfo wird gelesen …") else ImageInfoLogic.lines(inf).forEach { Text(it) }
             }
         }
+        GalleryNoteHost(
+            note = model.note,
+            onUndo = onUndo,
+            onGone = { shown -> if (model.note === shown) model.note = null },
+        )
+        // Löschen steht mit Abstand am anderen Rand.
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(
+                onClick = { slideshow = false; onShare(current) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Bild teilen" },
+            ) { Text("Teilen") }
+            if (deleteTarget != null) {
+                TextButton(
+                    onClick = { slideshow = false; confirmDelete = true },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Bild löschen" },
+                ) { Text("Löschen") }
+            }
         }
+        }
+    }
+    val target = deleteTarget
+    if (confirmDelete && target != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(ViewerDeleteLogic.title()) },
+            text = { Text(ViewerDeleteLogic.message(name = name, target = target)) },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmDelete = false; onDelete(current, target) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Löschen") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Abbrechen") }
+            },
+        )
     }
 }
 

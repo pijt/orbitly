@@ -394,14 +394,16 @@ class FtpFileSource(
             val size = s.cmd("SIZE $remotePath").let { if (it.first == 213) it.second.substringAfter(' ').trim().toLongOrNull() else null } ?: -1L
             val data = openData(s, "RETR $remotePath")
             try {
+                // Vollständigkeit prüfen, solange es noch die Teildatei ist: sonst ersetzte eine halbe Datei das Ziel
                 NetFileSources.writeLocal(local) { os ->
-                    NetFileSources.copy(data.getInputStream(), os, size, progress, isCancelled)
+                    val n = NetFileSources.copy(data.getInputStream(), os, size, progress, isCancelled)
+                    runCatching { data.close() }
+                    val r = s.reply()
+                    if ((r.first != 226 && r.first != 250) || n < size) throw IOException("Download unvollständig")
                 }
             } finally {
                 runCatching { data.close() }
             }
-            val r = s.reply()
-            if (r.first != 226 && r.first != 250) throw IOException("Download unvollständig")
         }
     }
 

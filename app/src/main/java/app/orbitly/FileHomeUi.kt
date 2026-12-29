@@ -1,5 +1,6 @@
 package app.orbitly
 
+import android.content.Intent
 import android.os.StatFs
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
@@ -155,6 +156,14 @@ fun FileHome(
             d.quick.forEach { r ->
                 HomeRow(r.label, null, "Schnellzugriff ${r.label}") { onOpenFolder(r) }
             }
+        }
+        HomeHeading(FileHomeLogic.RECOVER_HEADING)
+        HomeRow(
+            FileHomeLogic.RECOVER_LABEL,
+            FileHomeLogic.RECOVER_HINT,
+            "${FileHomeLogic.RECOVER_LABEL}. ${FileHomeLogic.RECOVER_HINT}",
+        ) {
+            context.startActivity(Intent(context, RecoverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 }

@@ -47,6 +47,27 @@ object Jobs {
 }
 
 /**
+ * Texte der Benachrichtigungen. [discreet] = ohne Datei-, Ordner- und Seitennamen (Privat-Modus), auch nicht aus
+ * Fehlermeldungen. Reine Logik; die Anzeige in der App nutzt weiter [JobText].
+ */
+internal object JobNotice {
+    fun title(j: JobInfo, discreet: Boolean): String = if (discreet) j.kind.label else JobText.title(j)
+
+    fun body(j: JobInfo, discreet: Boolean): String {
+        if (!discreet) return JobText.body(j)
+        return when (j.state) {
+            JobState.RUNNING -> progress(j.progress, true).ifEmpty { "Läuft …" }
+            JobState.FAILED -> "Näheres steht in der App."
+            JobState.QUEUED, JobState.DONE, JobState.CANCELLED -> JobText.body(j.copy(message = ""))
+        }
+    }
+
+    /** Aktueller Name, Tempo und Restzeit; bei [discreet] ohne den Namen. */
+    fun progress(p: OpProgress?, discreet: Boolean): String =
+        if (p == null) "" else listOf(if (discreet) "" else p.current, p.detailLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/**
  * Vordergrunddienst (Typ dataSync) für alle Aufgaben aus [JobRunner.shared].
  * Eine laufende Aufgabe: eine Benachrichtigung mit Fortschritt und „Abbrechen“.
  * Mehrere: eine Sammel-Benachrichtigung („Alle abbrechen“) plus je Aufgabe eine eigene mit Fortschritt und „Abbrechen“.
@@ -132,11 +153,14 @@ class JobService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /** Im Privat-Modus eingereiht oder Privat-Modus gerade an. */
+    private fun discreet(j: JobInfo): Boolean = PrivateMode.active || JobRunner.shared.isDiscreet(j.id)
+
     private fun jobNotification(j: JobInfo): Notification {
         val b = NotificationCompat.Builder(this, CHANNEL_RUN)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(JobText.title(j))
-            .setContentText(JobText.body(j))
+            .setContentTitle(JobNotice.title(j, discreet(j)))
+            .setContentText(JobNotice.body(j, discreet(j)))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setGroup(GROUP)
@@ -150,7 +174,7 @@ class JobService : Service() {
         val b = NotificationCompat.Builder(this, CHANNEL_RUN)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(JobText.summaryTitle(active))
-            .setContentText(active.joinToString(", ") { JobText.title(it) })
+            .setContentText(active.joinToString(", ") { JobNotice.title(it, discreet(it)) })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setGroup(GROUP)
@@ -164,9 +188,9 @@ class JobService : Service() {
     private fun resultNotification(j: JobInfo): Notification =
         NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(JobText.title(j) + " – " + j.state.label)
-            .setContentText(JobText.body(j))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(JobText.body(j)))
+            .setContentTitle(JobNotice.title(j, discreet(j)) + " – " + j.state.label)
+            .setContentText(JobNotice.body(j, discreet(j)))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(JobNotice.body(j, discreet(j))))
             .setAutoCancel(true)
             .build()
 

@@ -29,7 +29,9 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
@@ -68,6 +70,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -145,6 +149,15 @@ private fun BarTextField(
     )
 }
 
+/** Gibt den Fokus an den Fensterrahmen zurück; sonst käme die Zurück-Taste nach einer Texteingabe dort nicht mehr an. */
+private fun focusWindowFrame(view: View) {
+    var p = view.parent
+    while (p is View) {
+        if (p.isFocusableInTouchMode) { p.requestFocus(); break }
+        p = p.parent
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
@@ -164,18 +177,21 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
         focus.clearFocus()
         editing = false
         typing = false
-        var p = hostView.parent
-        while (p is View) {
-            if (p.isFocusableInTouchMode) { p.requestFocus(); break }
-            p = p.parent
-        }
+        focusWindowFrame(hostView)
     }
     fun go(input: String) {
         browser.sheet = 0
         endEditing()
         browser.load(input)
     }
-    LaunchedEffect(Unit) { browser.startIfNeeded() }
+    // Auch nach einem Moduswechsel (neuer Tab-Satz) und nach einem Absturz der Seitenanzeige (neue WebView).
+    LaunchedEffect(browser.current, browser.webView) { browser.startIfNeeded() }
+    // Angefangene Eingaben gehören zum alten Modus und bleiben nicht in der Adressleiste stehen.
+    LaunchedEffect(browser.privateMode) {
+        if (editing) endEditing()
+        field = browser.currentUrl
+        typing = false
+    }
     val bookmarked = remember(BrowserStore.version, browser.currentUrl) {
         BrowserStore.isBookmarked(browser.currentUrl)
     }
@@ -427,7 +443,7 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
         ) {
             when (sheet) {
                 0 -> {
-                    key(browser.current) {
+                    key(browser.webView) {
                         AndroidView(
                             factory = { _ ->
                                 val wv = browser.webView
@@ -469,6 +485,8 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
                 )
             }
 
+            browser.closedTab?.let { ClosedTabBar(browser, it, Modifier.align(Alignment.BottomCenter)) }
+
             // Einstellungs-Panel überlagert die Seite.
             if (browser.panelOpen && !browser.fullscreen && shown) {
                 SettingsPanel(browser, Modifier.align(Alignment.TopCenter))
@@ -476,6 +494,30 @@ fun BrowserScreen(browser: BrowserController, modifier: Modifier = Modifier) {
         }
     }
     BrowserDialogs(browser)
+    }
+}
+
+/** Hinweis nach dem Schließen eines Tabs; verschwindet nach einigen Sekunden von selbst. */
+@Composable
+private fun ClosedTabBar(browser: BrowserController, closed: BrowserClosedTab, modifier: Modifier) {
+    Surface(
+        modifier.fillMaxWidth().padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        color = MaterialTheme.colorScheme.inverseSurface,
+        shape = RoundedCornerShape(8.dp),
+        shadowElevation = 6.dp,
+    ) {
+        Row(Modifier.heightIn(min = 48.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Tab geschlossen: ${closed.title}",
+                Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = { browser.undoClose() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Rückgängig", color = MaterialTheme.colorScheme.inversePrimary)
+            }
+        }
     }
 }
 
@@ -666,11 +708,67 @@ private fun DialogTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
 }
 
-/** Dialoge: Browserdaten löschen, JS-Meldungen und Berechtigungsfragen der Seite. */
+/** Server-Anmeldung. Ein Tipp daneben schließt sie nicht, damit keine Eingabe verloren geht. */
+@Composable
+private fun AuthDialog(browser: BrowserController, ask: BrowserAuthAsk) {
+    // Bewusst nur remember: Zugangsdaten sollen in keinem gespeicherten Zustand landen.
+    var user by remember(ask) { mutableStateOf("") }
+    var password by remember(ask) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val view = LocalView.current
+    fun leave(action: () -> Unit) {
+        focus.clearFocus()
+        focusWindowFrame(view)
+        action()
+    }
+    fun send() { if (user.isNotBlank()) leave { browser.answerAuth(user, password) } }
+    InlineDialog(
+        onDismiss = {},
+        buttons = {
+            TextButton(onClick = { leave { browser.cancelAuth() } }) { Text("Abbrechen") }
+            TextButton(enabled = user.isNotBlank(), onClick = { send() }) { Text("Anmelden") }
+        },
+        content = {
+            DialogTitle("Anmeldung nötig")
+            if (ask.rejected) {
+                Text(BrowserTexts.AUTH_REJECTED, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(BrowserTexts.authText(ask.server, ask.pageUrl), style = MaterialTheme.typography.bodyMedium)
+            if (!BrowserTexts.authSameHost(ask.server, ask.pageUrl)) {
+                Text(BrowserTexts.AUTH_FOREIGN, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (ask.insecure) {
+                Text(BrowserTexts.AUTH_INSECURE, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedTextField(
+                value = user,
+                onValueChange = { user = it },
+                singleLine = true,
+                label = { Text("Benutzername") },
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                singleLine = true,
+                label = { Text("Passwort") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { send() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(BrowserTexts.AUTH_NOT_SAVED, style = MaterialTheme.typography.bodySmall)
+        },
+    )
+}
+
+/** Dialoge: Browserdaten löschen, Server-Anmeldung, JS-Meldungen und Berechtigungsfragen der Seite. */
 @Composable
 private fun BrowserDialogs(browser: BrowserController) {
     val js = browser.jsDialog
     val perm = browser.permissionAsk
+    val auth = browser.authAsk
     when {
         js != null -> {
             var text by remember(js) { mutableStateOf(js.defaultValue) }
@@ -706,6 +804,7 @@ private fun BrowserDialogs(browser: BrowserController) {
                 )
             },
         )
+        auth != null -> AuthDialog(browser, auth)
         browser.clearDialogOpen -> {
             var history by remember { mutableStateOf(false) }
             var cookies by remember { mutableStateOf(false) }

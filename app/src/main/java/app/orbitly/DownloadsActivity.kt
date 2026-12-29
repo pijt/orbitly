@@ -2,6 +2,7 @@ package app.orbitly
 
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -210,7 +211,8 @@ class DownloadsActivity : ComponentActivity() {
             tick++
         }
         val jobs by JobRunner.shared.jobs.collectAsState()
-        val dlJobs = jobs.filter { it.kind == JobKind.DOWNLOAD }
+        // Aufgaben aus dem Privat-Modus im Normalbetrieb nicht nennen; sie laufen weiter.
+        val dlJobs = jobs.filter { it.kind == JobKind.DOWNLOAD && (PrivateMode.active || !JobRunner.shared.isDiscreet(it.id)) }
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Text(
                 "Downloads",
@@ -308,7 +310,8 @@ class DownloadsActivity : ComponentActivity() {
         Column(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Text(JobText.title(j), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            val title = DownloadPrivateLogic.listTitle(JobText.title(j), DownloadRegistry.get(j.id)?.fileName, PrivateMode.active)
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             Text(JobText.body(j), style = MaterialTheme.typography.bodySmall)
             path?.let { Text("Gespeichert in: ${DownloadsLogic.friendlyFolder(it)}", style = MaterialTheme.typography.bodySmall) }
             if (!j.state.finished) {
@@ -353,20 +356,13 @@ class DownloadsActivity : ComponentActivity() {
         }
     }
 
+    /** Zeigt den Zielordner im eigenen Dateimanager. */
     private fun openFolder(dir: String?) {
-        val doc = dir?.let { DownloadsLogic.folderDocUri(it) }
-        if (doc != null) {
-            try {
-                startActivity(
-                    android.content.Intent(android.content.Intent.ACTION_VIEW)
-                        .setDataAndType(Uri.parse(doc), "vnd.android.document/directory"),
-                )
-                return
-            } catch (e: Exception) {
-                // Rückfall: Pfad anzeigen
-            }
+        if (dir == null) {
+            Toast.makeText(this, "Der Ordner ist nicht bekannt.", Toast.LENGTH_LONG).show()
+            return
         }
-        Toast.makeText(this, if (dir == null) "Der Ordner ist nicht bekannt." else "Der Ordner lässt sich nicht direkt öffnen: $dir", Toast.LENGTH_LONG).show()
+        startActivity(folderIntent(this, dir))
     }
 
     private fun open(item: DownloadItem) {
@@ -401,16 +397,21 @@ class DownloadsActivity : ComponentActivity() {
                 val iUri = c.getColumnIndex(DownloadManager.COLUMN_URI)
                 val iLocal = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                 while (c.moveToNext()) {
+                    val path = if (iLocal >= 0) DownloadsLogic.displayPath(c.getString(iLocal)) else null
                     out.add(
                         DownloadItem(
                             id = c.getLong(iId),
-                            title = c.getString(iTitle)?.takeIf { it.isNotBlank() } ?: "download",
+                            title = DownloadPrivateLogic.listTitle(
+                                c.getString(iTitle)?.takeIf { it.isNotBlank() } ?: "download",
+                                path?.substringAfterLast('/'),
+                                PrivateMode.active,
+                            ),
                             status = c.getInt(iStatus),
                             totalBytes = c.getLong(iTotal),
                             doneBytes = c.getLong(iDone),
                             mime = c.getString(iMime),
                             reason = c.getInt(iReason),
-                            localPath = if (iLocal >= 0) DownloadsLogic.displayPath(c.getString(iLocal)) else null,
+                            localPath = path,
                             url = if (iUri >= 0) c.getString(iUri) else null,
                         ),
                     )
@@ -420,5 +421,10 @@ class DownloadsActivity : ComponentActivity() {
             return null
         }
         return out
+    }
+
+    companion object {
+        internal fun folderIntent(context: Context, dir: String): Intent =
+            Intent(context, FileManagerActivity::class.java).putExtra(FileManagerActivity.EXTRA_OPEN_FOLDER, dir)
     }
 }

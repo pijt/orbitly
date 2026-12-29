@@ -144,13 +144,14 @@ object FlowMenu {
                 text = FlowMenuModel.bubbleText(entry.action, showLabels)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                maxLines = 2
+                maxLines = if (showLabels) 2 else 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 if (showLabels) {
                     // Lange Wörter (z. B. „Hauptfenster“) schrumpfen, statt mitten im Wort umzubrechen.
                     setAutoSizeTextTypeUniformWithConfiguration(7, 11, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 } else {
-                    textSize = 16f
+                    // Zwei Buchstaben: schrumpfen bei kleinen Kugeln oder großer Schrift, statt abgeschnitten zu werden.
+                    setAutoSizeTextTypeUniformWithConfiguration(8, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 }
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 contentDescription = entry.label

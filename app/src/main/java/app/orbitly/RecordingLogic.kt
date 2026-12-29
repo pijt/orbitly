@@ -66,6 +66,19 @@ object RecordingLogic {
         return "Orbitly_${stamp}_" + index.toString().padStart(width, '0') + "von" + total + ".png"
     }
 
+    /** Hinweis vor dem Start, wenn der Button während der Aufnahme ausgeblendet ist. */
+    fun startHint(notificationVisible: Boolean): String =
+        if (notificationVisible) {
+            "Aufnahme startet gleich. Zum Stoppen die Statusleiste herunterziehen und „Aufnahme stoppen“ antippen."
+        } else {
+            "Aufnahme startet gleich. Zum Stoppen Orbitly öffnen und in den Einstellungen „Bildschirmaufnahme stoppen“ antippen."
+        }
+
+    /** Meldung nach dem Speichern einer Aufnahme oder eines zugeschnittenen Bereichs. */
+    fun savedText(what: String, notificationVisible: Boolean): String =
+        if (notificationVisible) "$what gespeichert. Ansehen und Teilen in der Benachrichtigung"
+        else "$what gespeichert in Filme/Orbitly"
+
     /** Was beim Start einer Aufnahme mit dem Ton geschieht. */
     enum class AudioPlan { NONE, MIC, MIC_DENIED }
 

@@ -82,7 +82,7 @@ object HlsJobs {
                 parsed = HlsPlaylist.parse(readText(src, url), url)
             }
             val media = parsed as? HlsParsed.Media ?: return JobOutcome.failed(HlsPlaylist.MSG_INVALID)
-            media.encryptedMethod?.let { return JobOutcome.failed(HlsPlaylist.MSG_ENCRYPTED.format(it)) }
+            if (media.encryptedMethod != null) return JobOutcome.failed(HlsPlaylist.MSG_ENCRYPTED)
             if (!media.ended) return JobOutcome.failed(HlsPlaylist.MSG_LIVE)
             if (media.segments.any { it.hasByteRange }) return JobOutcome.failed(HlsPlaylist.MSG_BYTERANGE)
             if (media.segments.size > HlsPlaylist.MAX_SEGMENTS) return JobOutcome.failed("Dieser Stream ist zu lang und kann nicht heruntergeladen werden.")
@@ -90,9 +90,7 @@ object HlsJobs {
             if (parts.any { DownloadJobs.validate(it) != null }) return JobOutcome.failed("Dieser Stream kann nicht heruntergeladen werden.")
 
             val base = DownloadJobs.safeName(HlsPlaylist.outputName(spec.fileName, media.initUrl != null))
-            val name = FileNaming.unique(base) { File(dir, it).exists() || File(dir, "$it.part").exists() }
-            val target = File(dir, name)
-            val part = File(dir, "$name.part")
+            val (name, part) = DownloadJobs.reserve(dir, base)
             tmp = part
             var bytes = 0L
             part.outputStream().buffered(64 * 1024).use { out ->
@@ -102,9 +100,9 @@ object HlsJobs {
                     ctx.bytes(bytes, 0L, name, i + 1, parts.size)
                 }
             }
-            if (!part.renameTo(target)) return JobOutcome.failed("Die Datei „$name“ konnte nicht gespeichert werden.")
+            val target = DownloadJobs.finish(dir, name, part) ?: return JobOutcome.failed("Die Datei „$name“ konnte nicht gespeichert werden.")
             tmp = null
-            return JobOutcome("Heruntergeladen: $name (${ProgressFormat.bytes(bytes)})", payload = target.absolutePath)
+            return JobOutcome("Heruntergeladen: ${target.name} (${ProgressFormat.bytes(bytes)})", payload = target.absolutePath)
         } catch (e: IOException) {
             return JobOutcome.failed((e as? HlsMessageException)?.message ?: BrowserTexts.downloadFailure(e))
         } finally {
@@ -113,19 +111,24 @@ object HlsJobs {
     }
 
     /** Ein Segment kopieren; bei Fehler bis zu 2 weitere Versuche (das Segment wird dann neu angehängt). */
-    private fun copyWithRetry(src: HlsSource, url: String, out: java.io.OutputStream, ctx: JobContext): Long {
+    internal fun copyWithRetry(src: HlsSource, url: String, out: java.io.OutputStream, ctx: JobContext): Long {
         var last: IOException? = null
         repeat(3) {
             ctx.throwIfCancelled()
-            try {
-                val buf = java.io.ByteArrayOutputStream()
+            val buf = java.io.ByteArrayOutputStream()
+            val loaded = try {
                 src.open(url).use { ins -> ins.copyTo(buf) }
-                buf.writeTo(out)
-                return buf.size().toLong()
+                true
             } catch (e: IOException) {
                 last = e
+                false
+            }
+            // Außerhalb des Wiederholens: Nach einem Schreibfehler (Speicher voll) stünde das Stück sonst halb und doppelt in der Datei.
+            if (loaded) {
+                buf.writeTo(out)
+                return buf.size().toLong()
             }
         }
-        throw last ?: IOException("Segment fehlt")
+        throw last ?: HlsMessageException("Ein Teil des Videos fehlt. Bitte noch einmal versuchen.")
     }
 }

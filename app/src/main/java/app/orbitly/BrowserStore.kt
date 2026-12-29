@@ -20,7 +20,10 @@ object BrowserStore {
     private var privHelper: Helper? = null
 
     /** Im Privat-Modus eine getrennte Datenbank (eigener Verlauf und eigene Lesezeichen). */
-    private fun h(): Helper? = if (PrivateMode.active) privHelper else helper
+    private fun h(isPrivate: Boolean = PrivateMode.active): Helper? = if (isPrivate) privHelper else helper
+
+    /** Nach einem Moduswechsel: offene Listen neu lesen, damit keine Einträge des anderen Modus stehen bleiben. */
+    fun modeChanged() { version++ }
 
     fun init(context: Context) {
         if (helper == null) helper = Helper(context.applicationContext, "browser.db")
@@ -114,8 +117,9 @@ object BrowserStore {
         return db.query("bookmarks", arrayOf("id"), "url = ?", arrayOf(url), null, null, null, "1").use { it.moveToFirst() }
     }
 
-    fun addHistory(title: String, url: String) {
-        val db = h()?.writableDatabase ?: return
+    /** [isPrivate] kommt vom Tab: eine Seite landet im Verlauf des Modus, in dem ihr Tab entstand. */
+    fun addHistory(title: String, url: String, isPrivate: Boolean = PrivateMode.active) {
+        val db = h(isPrivate)?.writableDatabase ?: return
         val last = db.query("history", arrayOf("id", "url"), null, null, null, null, "id DESC", "1").use {
             if (it.moveToFirst()) it.getLong(0) to it.getString(1) else null
         }

@@ -255,7 +255,7 @@ private fun SettingsSectionBody(
             }
             SettingsSection.CLIPBOARD -> {
             Text(
-                "Der Verlauf zeichnet auf, solange der schwebende Button läuft. Einträge bleiben, bis du sie einzeln löschst. Als sensibel markierte Einträge (zum Beispiel aus Passwortmanagern) werden nicht gespeichert. Im Hauptfenster siehst du die letzten 100 Einträge.",
+                "Der Verlauf zeichnet auf, solange der schwebende Button läuft. Einträge bleiben, bis du sie löschst oder eine eingestellte Aufbewahrung abläuft. Als sensibel markierte Einträge (zum Beispiel aus Passwortmanagern) werden nicht gespeichert. Im Hauptfenster siehst du die letzten 100 Einträge.",
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedButton(

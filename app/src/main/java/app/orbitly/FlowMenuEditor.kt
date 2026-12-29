@@ -120,7 +120,7 @@ fun FlowMenuEditorPanel() {
                 }
             }
         }
-        SwitchRow("Beschriftung anzeigen", labels, hint = "Aus: Die Kugeln zeigen nur den Anfangsbuchstaben.") {
+        SwitchRow("Beschriftung anzeigen", labels, hint = "Aus: Die Kugeln zeigen nur ein Kürzel aus zwei Buchstaben.") {
             labels = it
             FlowMenuModel.setShowLabels(context, it)
         }

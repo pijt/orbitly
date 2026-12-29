@@ -9,6 +9,17 @@ import java.util.Locale
 object BackupPreviewLogic {
     private const val OTHER = "Weitere App-Daten"
 
+    /** Steht vor dem Erstellen in der Rückfrage: Was in der Datei lesbar ist. */
+    const val CREATE_TEXT =
+        "Die Datei ist nicht verschlüsselt: Wer sie öffnet, kann alles darin lesen.\n\n" +
+            "Neben deinen Einstellungen enthält sie Pfade und Verläufe im Klartext, zum Beispiel zuletzt geöffnete Dateien und Ordner, " +
+            "zuletzt Gespieltes, offene Browser-Seiten sowie Adressen und Benutzernamen von Netzwerk-Verbindungen.\n\n" +
+            "Speichere sie an einem Ort, auf den nur du Zugriff hast."
+
+    /** Meldung nach dem Wiederherstellen. */
+    const val RESTORED_TEXT =
+        "Sicherung wiederhergestellt. Die Einstellungen gelten ab sofort. Schon geöffnete Fenster und Browser-Tabs übernehmen manches erst, wenn du sie neu öffnest."
+
     private val labels = linkedMapOf(
         "orbitly_prefs" to "Aussehen, Flow-Button, Fenster und Gesten",
         "orbitly_flow" to "Flow-Menü",

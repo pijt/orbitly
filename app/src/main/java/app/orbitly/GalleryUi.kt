@@ -95,6 +95,7 @@ fun GalleryScreen(
     showHidden: Boolean,
     filterActive: Boolean,
     partialAccess: Boolean,
+    trash: Boolean,
     onSortChange: (MediaSort) -> Unit,
     onStartViewChange: (GalleryView) -> Unit,
     onShowHiddenChange: (Boolean) -> Unit,
@@ -194,7 +195,16 @@ fun GalleryScreen(
                     text = "Löschen",
                     description = "Auswahl löschen",
                     danger = true,
-                    onClick = { confirmDelete = visible.filter { it.uri in selected } },
+                    onClick = {
+                        val items = visible.filter { it.uri in selected }
+                        // Ab Android 11 fragt das System selbst und „Rückgängig“ holt alles zurück: keine zweite Rückfrage.
+                        if (trash) {
+                            selected = emptySet()
+                            onDelete(items)
+                        } else {
+                            confirmDelete = items
+                        }
+                    },
                 )
             }
         } else if (albumKey == null) {
@@ -264,7 +274,6 @@ fun GalleryScreen(
         val swipeViews = GalleryView.values()
         // Position in Albumliste und Ansichten merken: Zurück aus einem Album landet wieder an derselben Stelle.
         val gridStates = rememberSaveableStateHolder()
-        // Die Wischgeste behält ihre erste Funktion; deshalb hier den Zustand lesen, nicht den Wert dieser Zusammensetzung.
         fun swipeTo(delta: Int) {
             val current = swipeViews.indexOfFirst { it.name == viewName }.coerceAtLeast(0)
             AppNavLogic.neighbour(current, swipeViews.size, delta)?.let { viewName = swipeViews[it].name }
@@ -365,7 +374,7 @@ fun GalleryScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text(GalleryLogic.deleteTitle(toDelete.size)) },
-            text = { Text(GalleryLogic.deleteMessage(toDelete)) },
+            text = { Text(GalleryLogic.deleteMessage(items = toDelete, trash = trash)) },
             confirmButton = {
                 TextButton(
                     onClick = {

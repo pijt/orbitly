@@ -1,12 +1,18 @@
 package app.orbitly
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import kotlin.math.hypot
 import kotlin.math.max
@@ -69,27 +75,28 @@ object WindowGeometry {
 }
 
 /**
- * Wurzel-View des schwebenden Hauptfensters.
+ * Wurzel-View der schwebenden Fenster (Hauptfenster und Player).
  *
- * Verschieben (Kopfzeile) und Größe ändern (untere rechte Ecke) laufen über
+ * Verschieben (Kopfzeile) und Größe ändern (untere Ecken) laufen über
  * Bildschirmkoordinaten (rawX/rawY). Würde man die Gesten in Compose auswerten,
  * würde das Fenster unter dem Finger wegwandern und ruckeln.
  * Ein einfaches Tippen auf die Schaltflächen der Kopfzeile bleibt bei Compose;
  * erst eine Bewegung über die Touch-Slop-Schwelle übernimmt dieser Rahmen.
+ *
+ * Das Fenster liegt immer in der freien Fläche ohne Leisten und Kamera-Ausschnitt ([area]). [wanted] ist die vom
+ * Nutzer gewählte Lage: Nach dem Zurückdrehen des Geräts gilt sie wieder.
  */
 class WindowFrame(
     context: Context,
     private val params: WindowManager.LayoutParams,
     private val wm: WindowManager,
-    private val headerPx: Int,
+    headerPx: Int,
     private val cornerPx: Int,
     private val minWidthPx: Int,
     private val minHeightPx: Int,
     /** Ab hier neu und optional (bestehende Aufrufer bleiben gültig). */
     private val bubblePx: Int = (56 * context.resources.displayMetrics.density).toInt(),
     var dockThresholdPx: Int = (24 * context.resources.displayMetrics.density).toInt(),
-    private val screenW: () -> Int = { context.resources.displayMetrics.widthPixels },
-    private val screenH: () -> Int = { context.resources.displayMetrics.heightPixels },
     /** Fenstertyp (siehe [WindowPrefs]); null = Größe/Position nicht merken. */
     private val windowType: String? = null,
 ) : FrameLayout(context) {
@@ -97,54 +104,130 @@ class WindowFrame(
     /** Titelleiste sichtbar; ohne Titelleiste bleibt nur ein schmaler Griff zum Verschieben. */
     var titleBarVisible = true
 
+    /** Höhe der Kopfzeile; bei großer Schrift meldet [MainWindowContent] die tatsächliche. */
+    var headerHeightPx = headerPx
+
     /**
      * Ist die Kopfzeile gerade wirklich sichtbar (Einstellung, vorübergehend eingeblendet, Leisten)?
      * Setzt [MainWindowContent]; null = unbekannt, dann gilt [titleBarVisible].
      */
     var titleVisibleNow: Boolean? = null
 
-    private val moveZonePx get() = WindowGeometry.moveZone(titleVisibleNow ?: titleBarVisible, headerPx)
+    private val moveZonePx get() = WindowGeometry.moveZone(titleVisibleNow ?: titleBarVisible, headerHeightPx)
+
+    /** Fenster, die schon ohne Tastatur angelegt sind (Player), bleiben es. */
+    private val focusManaged = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0
+
+    /** Bereich, dessen Berührung nicht als „außerhalb“ zählt (Flow-Button): links, oben, rechts, unten. */
+    var keepFocusArea: () -> IntArray? = { null }
+
+    /** Nach Verkleinern (true) und Wiederherstellen (false). */
+    var onMinimizedChanged: ((Boolean) -> Unit)? = null
+
+    /** Nach jeder Anpassung an Drehung oder neue Bildschirmgröße. */
+    var onRefit: (() -> Unit)? = null
 
     var fullscreen = false
         private set
-    private var fsX = 0
-    private var fsY = 0
-    private var fsW = 0
-    private var fsH = 0
+
+    var minimized = false
+        private set
+
+    /** Vom Nutzer gewählte Lage (x, y, w, h) und die zuletzt daraus berechnete. */
+    private var wanted: IntArray? = null
+    private var applied: IntArray? = null
+
+    private val hiddenChildren = mutableListOf<View>()
+
+    init {
+        registry.add(this)
+        // Fensterkoordinaten = Bildschirmkoordinaten; die Leisten berücksichtigt [area].
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            params.setFitInsetsTypes(0)
+        } else {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (focusManaged) params.flags = params.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+    }
+
+    /** Freie Fläche ohne Leisten und Kamera-Ausschnitt. */
+    fun area(): ScreenPickArea = ScreenPickWindow.safeArea(context, wm)
+
+    private fun current() = intArrayOf(params.x, params.y, params.width, params.height)
+
+    private fun place(r: IntArray) {
+        params.x = r[0]; params.y = r[1]; params.width = r[2]; params.height = r[3]
+    }
+
+    private fun update() {
+        if (isAttachedToWindow) runCatching { wm.updateViewLayout(this, params) }
+    }
+
+    /** Hat jemand anderes die Lage gesetzt (Aufrufer, Player nach Videogröße), gilt diese als gewünscht. */
+    private fun adoptForeignChange() {
+        if (minimized || fullscreen) return
+        val now = current()
+        if (!now.contentEquals(applied) && WindowGeometry.boundsSavable(now[2], now[3])) {
+            wanted = now
+            applied = now
+        }
+    }
+
+    /** Lage an den jetzigen Bildschirm anpassen (Öffnen, Drehen, Wiederherstellen). */
+    fun refit() {
+        adoptForeignChange()
+        when {
+            minimized -> placeBubble(params.x, params.y, area())
+            fullscreen -> placeFullscreen()
+            else -> placeNormal()
+        }
+        update()
+        onRefit?.invoke()
+    }
+
+    private fun placeNormal() {
+        val w = wanted ?: return
+        if (!WindowGeometry.boundsSavable(w[2], w[3])) return
+        val r = WindowAreaLogicR18.fit(w[0], w[1], w[2], w[3], minWidthPx, minHeightPx, area())
+        place(r)
+        applied = r
+    }
+
+    private fun placeFullscreen() {
+        val (w, h) = ScreenPickWindow.screenSize(wm)
+        place(intArrayOf(0, 0, w, h))
+    }
+
+    private fun placeBubble(x: Int, y: Int, area: ScreenPickArea) {
+        val (bx, by) = WindowAreaLogicR18.bubble(x, y, bubblePx, area)
+        place(intArrayOf(bx, by, bubblePx, bubblePx))
+    }
 
     /** Vollbild ein/aus; im Vollbild sind Verschieben und Größe ändern gesperrt. */
     fun toggleFullscreen() {
         if (minimized) return
-        if (!fullscreen) {
-            fsX = params.x; fsY = params.y; fsW = params.width; fsH = params.height
-            fullscreen = true
-            locked = true
-            params.x = 0; params.y = 0
-            params.width = screenW(); params.height = screenH()
-        } else {
-            fullscreen = false
-            locked = false
-            params.width = fsW; params.height = fsH
-            params.x = fsX; params.y = fsY
-        }
-        if (isAttachedToWindow) wm.updateViewLayout(this, params)
+        adoptForeignChange()
+        fullscreen = !fullscreen
+        if (fullscreen) placeFullscreen() else placeNormal()
+        update()
     }
 
-    /** Aktuelle Größe/Position für den Fenstertyp merken (nicht im Vollbild oder als Kugel). */
+    /** Gewählte Größe/Position für den Fenstertyp merken. */
     fun saveBounds() {
         val t = windowType ?: return
-        if (minimized || fullscreen) return
-        if (!WindowGeometry.boundsSavable(params.width, params.height)) return
-        WindowPrefs.saveBounds(context, t, params.x, params.y, params.width, params.height)
+        adoptForeignChange()
+        val b = wanted ?: return
+        WindowPrefs.saveBounds(context, t, b[0], b[1], b[2], b[3])
     }
 
     /** Gemerkte Größe/Position anwenden; false, wenn nichts gespeichert ist. */
     fun applySavedBounds(): Boolean {
         val t = windowType ?: return false
         val b = WindowPrefs.bounds(context, t) ?: return false
-        val r = WindowGeometry.fitBounds(b[0], b[1], b[2], b[3], minWidthPx, minHeightPx, screenW(), screenH())
-        params.x = r[0]; params.y = r[1]; params.width = r[2]; params.height = r[3]
-        if (isAttachedToWindow) wm.updateViewLayout(this, params)
+        wanted = b
+        placeNormal()
+        update()
         return true
     }
 
@@ -152,68 +235,144 @@ class WindowFrame(
     var windowAlpha: Float
         get() = params.alpha
         set(v) {
-            val a = WindowGeometry.clampAlpha(v)
-            params.alpha = a
-            restoreAlpha = a
-            if (isAttachedToWindow) wm.updateViewLayout(this, params)
+            params.alpha = WindowGeometry.clampAlpha(v)
+            update()
         }
 
     /** Andocken an Bildschirmränder nach dem Verschieben. */
     var dockingEnabled = true
 
-    var minimized = false
-        private set
+    // --- Tastatur und Zurück-Taste ---
 
-    private var restoreW = 0
-    private var restoreH = 0
-    private var restoreX = 0
-    private var restoreY = 0
-    private var restoreAlpha = 1f
-    private val hiddenChildren = mutableListOf<View>()
+    /**
+     * Mit Fokus gehören Tastatur und Zurück-Taste diesem Fenster, ohne Fokus der App darunter.
+     * Tippen im Fenster holt ihn, Tippen außerhalb gibt ihn ab; eine Kugel hat ihn nie.
+     */
+    private fun setFocusable(on: Boolean) {
+        if (!focusManaged) return
+        val f = WindowFocusLogicR18.flags(params.flags, on && !minimized, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        if (f == params.flags) return
+        params.flags = f
+        update()
+    }
 
-    init {
-        registry.add(this)
+    fun takeFocus() = setFocusable(true)
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            if (WindowFocusLogicR18.releases(ev.rawX, ev.rawY, keepFocusArea())) setFocusable(false)
+            return false
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) setFocusable(true)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** TalkBack tippt nicht wirklich: Wandert seine Markierung in das Fenster, braucht es die Tastatur ebenso. */
+    override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) setFocusable(true)
+        return super.onRequestSendAccessibilityEvent(child, event)
+    }
+
+    // --- Kugel ---
+
+    private var bubbleText = ""
+    private var bubbleDescription = "Minimiertes Fenster"
+    private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+
+    /** Beschriftung und Vorlesetext der Kugel. */
+    fun setBubbleContent(text: String, description: String) {
+        bubbleText = text
+        bubbleDescription = description
+        if (minimized) {
+            contentDescription = description
+            invalidate()
+        }
     }
 
     /** Zur Kugel verkleinern; Antippen stellt das Fenster wieder her. */
     fun minimize() {
         if (minimized) return
-        restoreW = params.width; restoreH = params.height
-        restoreX = params.x; restoreY = params.y
-        restoreAlpha = params.alpha
+        adoptForeignChange()
+        val x = params.x
+        val y = params.y
         hiddenChildren.clear()
         for (i in 0 until childCount) getChildAt(i).let {
             if (it.visibility == View.VISIBLE) { hiddenChildren.add(it); it.visibility = View.GONE }
         }
         minimized = true
         mode = Mode.NONE
+        contentDescription = bubbleDescription
+        isClickable = true
         updateBubbleLook()
-        params.width = bubblePx; params.height = bubblePx
-        val (bx, by) = WindowGeometry.bubblePosition(params.x, params.y, bubblePx, screenW(), screenH())
-        params.x = bx; params.y = by
-        if (isAttachedToWindow) wm.updateViewLayout(this, params)
+        placeBubble(x, y, area())
+        // Vor update(): Eine Kugel darf der App darunter nichts wegnehmen.
+        if (focusManaged) params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        update()
+        onMinimizedChanged?.invoke(true)
     }
 
     /** Kugel in der Akzentfarbe zeichnen (Transparenz folgt [windowAlpha]). */
     fun updateBubbleLook() {
         if (!minimized) return
+        val accent = AppSettings.accent.argb
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(WindowGeometry.bubbleColor(AppSettings.accent.argb))
+            setColor(WindowGeometry.bubbleColor(accent))
         }
+        bubblePaint.color = FloatThemeLogic.onAccent(accent).toInt()
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (!minimized || bubbleText.isEmpty()) return
+        val full = bubblePx * 0.4f
+        bubblePaint.textSize = full
+        bubblePaint.textSize = WindowBubbleLogicR18.textSize(bubblePx.toFloat(), bubblePaint.measureText(bubbleText), full)
+        val middle = height / 2f - (bubblePaint.ascent() + bubblePaint.descent()) / 2f
+        canvas.drawText(bubbleText, width / 2f, middle, bubblePaint)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (minimized) info.className = "android.widget.Button"
+    }
+
+    override fun performClick(): Boolean {
+        val handled = super.performClick()
+        if (!minimized) return handled
+        restore()
+        return true
     }
 
     fun restore() {
         if (!minimized) return
         minimized = false
+        mode = Mode.NONE
         background = null
+        contentDescription = null
+        isClickable = false
         hiddenChildren.forEach { it.visibility = View.VISIBLE }
         hiddenChildren.clear()
-        params.width = restoreW; params.height = restoreH
-        val (x, y) = WindowGeometry.clampPosition(restoreX, restoreY, restoreW, restoreH, screenW(), screenH())
-        params.x = x; params.y = y
-        params.alpha = restoreAlpha
-        if (isAttachedToWindow) wm.updateViewLayout(this, params)
+        if (fullscreen) placeFullscreen() else placeNormal()
+        if (focusManaged) params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        update()
+        onMinimizedChanged?.invoke(false)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Nicht mitten im Anlegen des Fensters ändern.
+        post { if (isAttachedToWindow) refit() }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        mode = Mode.NONE
+        post { if (isAttachedToWindow) refit() }
     }
 
     override fun onDetachedFromWindow() {
@@ -222,45 +381,39 @@ class WindowFrame(
         super.onDetachedFromWindow()
     }
 
-    /** Im Vollbild sind Verschieben und Größe ändern gesperrt. */
-    var locked = false
-
     private enum class Mode { NONE, MOVE, RESIZE, RESIZE_LEFT, BUBBLE }
 
     private var mode = Mode.NONE
     private var downRawX = 0f
     private var downRawY = 0f
-    private var startX = 0
-    private var startY = 0
-    private var startW = 0
-    private var startH = 0
+    private var start = IntArray(4)
+    private var gestureArea = ScreenPickArea(0, 0, 0, 0)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+
+    private fun beginGesture(ev: MotionEvent, m: Mode) {
+        mode = m
+        if (m == Mode.NONE) return
+        downRawX = ev.rawX
+        downRawY = ev.rawY
+        start = current()
+        gestureArea = area()
+    }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (minimized) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                downRawX = ev.rawX; downRawY = ev.rawY
-                startX = params.x; startY = params.y
-                mode = Mode.BUBBLE
-            }
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) beginGesture(ev, Mode.BUBBLE)
             return true
         }
-        if (locked) return false
+        if (fullscreen) return false
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downRawX = ev.rawX
-                downRawY = ev.rawY
-                startX = params.x
-                startY = params.y
-                startW = params.width
-                startH = params.height
-                mode = when {
-                    ev.x > width - cornerPx && ev.y > height - cornerPx -> Mode.RESIZE
-                    ev.x < cornerPx && ev.y > height - cornerPx -> Mode.RESIZE_LEFT
-                    ev.y < moveZonePx -> Mode.MOVE
-                    else -> Mode.NONE
-                }
-            }
+            MotionEvent.ACTION_DOWN -> beginGesture(
+                ev,
+                when (WindowAreaLogicR18.grip(ev.x, ev.y, width, height, cornerPx)) {
+                    WindowAreaLogicR18.Grip.RIGHT -> Mode.RESIZE
+                    WindowAreaLogicR18.Grip.LEFT -> Mode.RESIZE_LEFT
+                    WindowAreaLogicR18.Grip.NONE -> if (ev.y < moveZonePx) Mode.MOVE else Mode.NONE
+                },
+            )
             MotionEvent.ACTION_MOVE -> {
                 if (mode != Mode.NONE &&
                     hypot(ev.rawX - downRawX, ev.rawY - downRawY) > slop
@@ -270,60 +423,53 @@ class WindowFrame(
         return false
     }
 
+    /** Eine Webseite unter der Ecke darf das Ändern der Größe nicht sperren. */
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept && focusManaged && (mode == Mode.RESIZE || mode == Mode.RESIZE_LEFT)) return
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (mode == Mode.NONE) return false
         val dx = (ev.rawX - downRawX).toInt()
         val dy = (ev.rawY - downRawY).toInt()
+        val a = gestureArea
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 when (mode) {
-                    Mode.MOVE -> {
-                        params.x = startX + dx
-                        params.y = startY + dy
+                    Mode.MOVE, Mode.BUBBLE -> {
+                        val (x, y) = WindowAreaLogicR18.move(start[0] + dx, start[1] + dy, start[2], start[3], a)
+                        params.x = x; params.y = y
                     }
-                    Mode.RESIZE -> {
-                        val (w, h) = WindowGeometry.clampSize(
-                            startW + dx, startH + dy, minWidthPx, minHeightPx,
-                            screenW() - params.x, screenH() - params.y,
-                        )
-                        params.width = w
-                        params.height = h
-                    }
-                    Mode.RESIZE_LEFT -> {
-                        val (nx, nw) = WindowGeometry.resizeFromLeft(startX, startW, dx, minWidthPx)
-                        val (_, h) = WindowGeometry.clampSize(
-                            startW, startH + dy, minWidthPx, minHeightPx,
-                            screenW(), screenH() - params.y,
-                        )
-                        params.x = nx
-                        params.width = nw
-                        params.height = h
-                    }
-                    Mode.BUBBLE -> {
-                        params.x = startX + dx
-                        params.y = startY + dy
-                    }
+                    Mode.RESIZE -> place(
+                        WindowAreaLogicR18.resizeRight(start[0], start[1], start[2], start[3], dx, dy, minWidthPx, minHeightPx, a),
+                    )
+                    Mode.RESIZE_LEFT -> place(
+                        WindowAreaLogicR18.resizeLeft(start[0], start[1], start[2], start[3], dx, dy, minWidthPx, minHeightPx, a),
+                    )
                     Mode.NONE -> Unit
                 }
-                wm.updateViewLayout(this, params)
+                update()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val m = mode
                 mode = Mode.NONE
-                if (m == Mode.MOVE || m == Mode.RESIZE || m == Mode.RESIZE_LEFT) post { saveBounds() }
                 if (m == Mode.BUBBLE) {
                     if (ev.actionMasked == MotionEvent.ACTION_UP && hypot(ev.rawX - downRawX, ev.rawY - downRawY) <= slop) {
-                        restore()
+                        performClick()
                     } else {
-                        val (bx, by) = WindowGeometry.bubblePosition(params.x, params.y, bubblePx, screenW(), screenH())
-                        params.x = bx; params.y = by
-                        wm.updateViewLayout(this, params)
+                        placeBubble(params.x, params.y, a)
+                        update()
                     }
-                } else if (m == Mode.MOVE && dockingEnabled) {
-                    val (x, y) = WindowGeometry.snap(params.x, params.y, params.width, params.height, screenW(), screenH(), dockThresholdPx)
-                    params.x = x; params.y = y
-                    wm.updateViewLayout(this, params)
+                    return true
                 }
+                if (m == Mode.MOVE && dockingEnabled) {
+                    val (x, y) = WindowAreaLogicR18.snap(params.x, params.y, params.width, params.height, a, dockThresholdPx)
+                    params.x = x; params.y = y
+                    update()
+                }
+                // Neue Lage übernehmen und merken.
+                post { saveBounds() }
             }
         }
         return true

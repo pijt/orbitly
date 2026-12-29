@@ -57,7 +57,7 @@ class ScreenPickLogicTest {
 
     @Test fun menus() {
         assertEquals(
-            listOf(ScreenPickMenuItem.COPY_TEXT, ScreenPickMenuItem.SHARE_TEXT, ScreenPickMenuItem.SEARCH),
+            listOf(ScreenPickMenuItem.COPY_TEXT, ScreenPickMenuItem.SHARE_TEXT, ScreenPickMenuItem.SEARCH, ScreenPickMenuItem.MORE),
             ScreenPickLogic.menuFor(ScreenPickKind.TEXT),
         )
         assertEquals(4, ScreenPickLogic.menuFor(ScreenPickKind.IMAGE).size)

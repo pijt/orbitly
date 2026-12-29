@@ -7,9 +7,12 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.SslErrorHandler
@@ -75,13 +78,23 @@ class WebPermissionRequest(
     }
 }
 
-/** Ein Tab: eine WebView mit eigenem Zustand. */
+/**
+ * Ein Tab: eine WebView mit eigenem Zustand. [isPrivate] steht mit der Entstehung fest und bestimmt Cookies, Speicher
+ * und Verlauf, unabhängig davon, ob der Privat-Modus inzwischen an oder aus ist.
+ */
 class BrowserTab(
     private val context: Context,
     private val controller: BrowserController,
+    val isPrivate: Boolean,
     private var started: Boolean = false,
 ) {
-    val webView: WebView = WebView(context).also { PrivateBrowser.apply(it, context) }
+    /** Wird nur nach einem Absturz der Seitenanzeige ersetzt ([rebuild]). */
+    var webView: WebView by mutableStateOf(newWebView())
+        private set
+
+    private val cookies: CookieManager = PrivateBrowser.cookiesOf(webView, isPrivate)
+
+    private fun newWebView(): WebView = WebView(context).also { PrivateBrowser.apply(it, context, isPrivate) }
 
     var currentUrl by mutableStateOf("")
         private set
@@ -124,6 +137,9 @@ class BrowserTab(
     /** Rechteanfragen: O fragt den Nutzer. Ohne Hook: abgelehnt. */
     var onPermission: ((WebPermissionRequest) -> Unit)? = null
 
+    /** Server-Anmeldung (HTTP Auth): der Controller fragt den Nutzer. Ohne Hook: abgebrochen. */
+    var onAuth: ((BrowserAuthAsk) -> Unit)? = null
+
     /** Seite wird über https geladen (für Schloss/Hinweis in O). */
     val isSecure: Boolean get() = isSecureUrl(currentUrl)
 
@@ -131,10 +147,6 @@ class BrowserTab(
 
     /** `window.close()` der Seite (Popup-Tabs): B schließt den Tab. */
     var onClose: (() -> Unit)? = null
-
-    init {
-        webView.setOnScrollChangeListener { _, _, y, _, oldY -> controller.onScroll(y, oldY) }
-    }
 
     val title: String get() = pageTitle.ifBlank { host.ifBlank { "Neuer Tab" } }
 
@@ -178,6 +190,7 @@ class BrowserTab(
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             if (request == null) return null
+            noteScheme(request.url)
             if (request.isForMainFrame) {
                 mainRequest = request.url.toString()
                 return null
@@ -211,7 +224,7 @@ class BrowserTab(
             progress = 100
             syncNav()
             if (site.dark && site.javascript) view?.evaluateJavascript(DARK_JS, null)
-            if (url != null && url.startsWith("http") && failedUrl == null) BrowserStore.addHistory(view?.title ?: "", url)
+            if (url != null && url.startsWith("http") && failedUrl == null) BrowserStore.addHistory(view?.title ?: "", url, isPrivate)
         }
 
         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -228,6 +241,37 @@ class BrowserTab(
             }
         }
 
+        /** Der Server verlangt Benutzername und Passwort. Gespeichert wird nichts; ohne Antwort zeigt die Seite die Ablehnung des Servers. */
+        override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
+            if (handler == null) return
+            val hook = onAuth
+            if (hook == null) {
+                handler.cancel()
+                return
+            }
+            val server = host.orEmpty().ifBlank { "unbekannt" }
+            val page = mainRequest ?: currentUrl
+            hook(
+                BrowserAuthAsk(
+                    owner = this@BrowserTab,
+                    server = server,
+                    realm = realm.orEmpty(),
+                    pageUrl = page,
+                    insecure = BrowserTexts.authInsecure(server, page, lastWasHttp[server.lowercase()]),
+                    // false heißt: Die Angaben zu dieser Anfrage hat der Server gerade abgelehnt.
+                    rejected = !handler.useHttpAuthUsernamePassword(),
+                ) { user, password ->
+                    if (user == null) handler.cancel() else handler.proceed(user, password.orEmpty())
+                },
+            )
+        }
+
+        /** Seitenanzeige abgestürzt oder vom System beendet: true hält die App am Leben, der Tab baut sich neu auf. */
+        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            if (view === webView) rebuild()
+            return true
+        }
+
         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
             currentUrl = url ?: currentUrl
             syncNav()
@@ -240,6 +284,46 @@ class BrowserTab(
 
     /** Adresse hinter der gerade gezeigten Fehlerseite; null = normale Seite. */
     private var failedUrl: String? = null
+
+    /** Rechner -> letzte Anfrage lief unverschlüsselt (http). Die Server-Anmeldung nennt nur den Rechner. */
+    private val lastWasHttp = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    private fun noteScheme(uri: Uri) {
+        val h = uri.host?.lowercase() ?: return
+        if (lastWasHttp.size > 500) lastWasHttp.clear()
+        lastWasHttp[h] = uri.scheme.equals("http", ignoreCase = true)
+    }
+
+    /** Nach einem Absturz: Adresse, die beim nächsten Anzeigen des Tabs zu laden ist. */
+    private var reviveUrl: String? = null
+    private var lastCrash: Long? = null
+    private var crashedAgain = false
+
+    /**
+     * Ersetzt die tote WebView. Geladen wird erst, wenn der Tab zu sehen ist ([startIfNeeded]): Ein Absturz kann alle
+     * Tabs zugleich treffen, und gemeinsames Laden könnte gleich den nächsten auslösen.
+     */
+    private fun rebuild() {
+        val now = SystemClock.elapsedRealtime()
+        crashedAgain = BrowserLogic.crashedAgain(lastCrash, now)
+        lastCrash = now
+        controller.onTabCrashed(this)
+        val url = failedUrl ?: reviveUrl ?: currentUrl.ifBlank { mainRequest.orEmpty() }
+        reviveUrl = url.ifBlank { null }
+        failedUrl = null
+        fileCallback = null
+        progress = 100
+        canGoBack = false
+        canGoForward = false
+        findActive = 0
+        findTotal = 0
+        val dead = webView
+        val fresh = newWebView()
+        setUp(fresh)
+        webView = fresh
+        (dead.parent as? ViewGroup)?.removeView(dead)
+        dead.destroy()
+    }
 
     private fun showError(url: String, page: BrowserTexts.ErrorPage) {
         failedUrl = url
@@ -273,7 +357,7 @@ class BrowserTab(
                 conn.setRequestProperty("Range", "bytes=0-0")
                 headers?.get("User-Agent")?.let { conn.setRequestProperty("User-Agent", it) }
                 headers?.get("Referer")?.let { conn.setRequestProperty("Referer", it) }
-                CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
+                cookies.getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
                 val type = conn.contentType
                 conn.disconnect()
                 if (isMediaContentType(type)) {
@@ -425,12 +509,15 @@ class BrowserTab(
 
         override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
             if (resultMsg == null) return false
-            controller.openPopup(resultMsg)
+            controller.openPopup(resultMsg, this@BrowserTab)
             return true
         }
     }
 
-    init {
+    init { setUp(webView) }
+
+    private fun setUp(webView: WebView) {
+        webView.setOnScrollChangeListener { _, _, y, _, oldY -> controller.onScroll(y, oldY) }
         val s = webView.settings
         defaultUa = s.userAgentString
         s.javaScriptEnabled = true
@@ -452,7 +539,10 @@ class BrowserTab(
                 webView.evaluateJavascript(blobFetchJs(url, name, mimeType ?: ""), null)
                 return@setDownloadListener
             }
-            Downloader.enqueue(context, url, userAgent, contentDisposition, mimeType, webView.url)
+            Downloader.enqueue(
+                context, url, userAgent, contentDisposition, mimeType,
+                BrowserLogic.refererFor(webView.url, url), isPrivate = isPrivate,
+            )
         }
         webView.setFindListener { active, total, _ ->
             findActive = active
@@ -479,7 +569,7 @@ class BrowserTab(
                 else -> false
             }
         }
-        CookieManager.getInstance().setAcceptCookie(true)
+        cookies.setAcceptCookie(true)
     }
 
     /** JS-Brücke für blob:/data:-Downloads; die Seite kann sie ebenfalls aufrufen, daher Größenlimit. */
@@ -510,17 +600,28 @@ class BrowserTab(
     private fun applyFor(rawHost: String?) {
         val key = (rawHost ?: "").lowercase().removePrefix("www.")
         host = key
-        val st = BrowserSettings.siteFor(key)
+        val st = PrivateBrowser.siteFor(key, isPrivate)
         site = st
         adblockOn = st.adblock
         val s = webView.settings
         s.javaScriptEnabled = st.javascript
         s.userAgentString = if (st.desktop) DESKTOP_UA else defaultUa
         s.textZoom = zoom
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, BrowserSettings.thirdPartyCookies)
+        cookies.setAcceptThirdPartyCookies(webView, BrowserSettings.thirdPartyCookies)
     }
 
     fun startIfNeeded() {
+        val revive = reviveUrl
+        if (revive != null) {
+            reviveUrl = null
+            if (crashedAgain || !BrowserLogic.isFetchable(revive)) {
+                applyFor(Uri.parse(revive).host)
+                showError(revive, BrowserTexts.crashPage())
+            } else {
+                load(revive)
+            }
+            return
+        }
         if (started) return
         started = true
         load(BrowserSettings.startUrl())
@@ -528,6 +629,7 @@ class BrowserTab(
 
     fun load(input: String) {
         started = true
+        reviveUrl = null
         failedUrl = null
         val url = BrowserSettings.resolveInput(input)
         applyFor(Uri.parse(url).host)
@@ -548,14 +650,14 @@ class BrowserTab(
 
     fun updateSite(value: SiteSettings) {
         if (host.isBlank()) return
-        BrowserSettings.setSite(host, value)
+        PrivateBrowser.setSite(host, value, isPrivate)
         applyFor(host)
         reloadPage()
     }
 
     fun resetSite() {
         if (host.isBlank()) return
-        BrowserSettings.resetSite(host)
+        PrivateBrowser.resetSite(host, isPrivate)
         applyFor(host)
         reloadPage()
     }
@@ -594,6 +696,15 @@ class BrowserTab(
     fun pause() = webView.onPause()
 
     fun resume() = webView.onResume()
+
+    /** Cookies (auf Wunsch des Nutzers) löschen: nur die des Modus, zu dem der Tab gehört. */
+    fun clearCookies() {
+        cookies.removeAllCookies(null)
+        cookies.flush()
+    }
+
+    /** Gespeicherte Daten der Seiten löschen: nur die des Modus, zu dem der Tab gehört. */
+    fun clearSiteStorage() = PrivateBrowser.webStorageOf(webView, isPrivate).deleteAllData()
 
     fun destroy() {
         fileCallback?.onReceiveValue(null)

@@ -196,7 +196,7 @@ fun PrivateHomeScreen(onLeave: () -> Unit, refresh: Int = 0) {
                 Text("Was nicht geschützt ist", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 Text(
                     "Nichts wird verschlüsselt, verschoben oder mit einem Passwort gesichert. Andere Apps und ein angeschlossener Computer sehen die Dateien weiter. " +
-                        "Benachrichtigungen zu Downloads, Kopieren und anderen Aufgaben können Dateinamen zeigen. Ordner auf Netzlaufwerken werden nicht ausgeblendet.",
+                        "Ordner auf Netzlaufwerken werden nicht ausgeblendet.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (Build.VERSION.SDK_INT < 33) {

@@ -54,7 +54,7 @@ object FileJobs {
 
     /**
      * ZIP erstellen. Eine halbe Zieldatei bleibt bei Abbruch oder Fehler nicht zurück ([ArchiveTools.createZip]
-     * schreibt erst in eine .part-Datei). Payload: Pfad der ZIP-Datei.
+     * schreibt erst in eine Zwischendatei). Payload: Pfad der ZIP-Datei.
      */
     fun zip(sources: List<File>, target: File): JobWork = { ctx ->
         withContext(Dispatchers.IO) {
@@ -74,7 +74,7 @@ object FileJobs {
     /**
      * Entpacken nach [destDir]. Mit [names] nur diese Einträge (Teil-Entpacken; nicht für einzelne .gz).
      * [onConflict] entscheidet bei vorhandenen Dateien (Standard: nummerieren statt überschreiben).
-     * Bei Abbruch räumt [ArchiveTools] die bis dahin angelegten Dateien auf. Payload: entstandene Pfade.
+     * Bei Abbruch räumt [ArchiveTools] die bis dahin angelegten Dateien auf und stellt ersetzte wieder her. Payload: entstandene Pfade.
      */
     fun extract(
         archive: File,

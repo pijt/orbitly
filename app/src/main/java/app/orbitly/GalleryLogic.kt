@@ -119,21 +119,41 @@ object GalleryLogic {
 
     fun deleteTitle(count: Int): String = if (count == 1) "1 Datei löschen?" else "$count Dateien löschen?"
 
-    fun deleteMessage(items: List<GalleryItem>): String {
-        val names = items.take(3).joinToString(", ") { it.name }
-        val more = if (items.size > 3) " und ${items.size - 3} weitere" else ""
-        val verb = if (items.size == 1) "wird" else "werden"
-        return "$names$more $verb vom Gerät gelöscht. Das lässt sich nicht rückgängig machen."
+    fun deleteMessage(items: List<GalleryItem>, trash: Boolean): String = deleteText(names = items.map { it.name }, trash = trash)
+
+    /** Text der Rückfrage; [trash] = die Dateien kommen in den System-Papierkorb und sind nicht sofort endgültig weg. */
+    fun deleteText(names: List<String>, trash: Boolean): String {
+        val shown = names.take(3).joinToString(", ")
+        val more = if (names.size > 3) " und ${names.size - 3} weitere" else ""
+        val one = names.size == 1
+        return if (trash) {
+            "$shown$more ${if (one) "kommt" else "kommen"} in den Papierkorb des Geräts. " +
+                "„Rückgängig“ holt ${if (one) "die Datei" else "die Dateien"} direkt danach zurück. Android leert den Papierkorb nach einiger Zeit von selbst."
+        } else {
+            "$shown$more ${if (one) "wird" else "werden"} vom Gerät gelöscht. Das lässt sich nicht rückgängig machen."
+        }
     }
 
-    /** Rückmeldung nach dem Löschen; [cancelled] = die Rückfrage des Systems wurde abgelehnt. */
-    fun deleteResult(deleted: Int, failed: Int, cancelled: Boolean = false): String {
-        fun files(n: Int) = if (n == 1) "1 Datei" else "$n Dateien"
-        val done = if (deleted > 0) "${files(deleted)} gelöscht." else ""
+    private fun files(n: Int) = if (n == 1) "1 Datei" else "$n Dateien"
+
+    /** Rückmeldung nach dem Löschen; [cancelled] = die Rückfrage des Systems wurde abgelehnt, [trash] = in den Papierkorb gelegt. */
+    fun deleteResult(deleted: Int, failed: Int, cancelled: Boolean = false, trash: Boolean = false): String {
+        val done = if (deleted > 0) "${files(deleted)} ${if (trash) "in den Papierkorb gelegt" else "gelöscht"}." else ""
         val rest = when {
             failed <= 0 -> ""
             cancelled -> "Löschen abgebrochen, ${files(failed)} bleib${if (failed == 1) "t" else "en"} erhalten."
             else -> "${files(failed)} ${if (failed == 1) "konnte" else "konnten"} nicht gelöscht werden. Versuche es im Dateimanager."
+        }
+        return listOf(done, rest).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    /** Rückmeldung nach „Rückgängig“; [cancelled] = die Rückfrage des Systems wurde abgelehnt. */
+    fun restoreResult(restored: Int, failed: Int, cancelled: Boolean = false): String {
+        val done = if (restored > 0) "${files(restored)} wiederhergestellt." else ""
+        val rest = when {
+            failed <= 0 -> ""
+            cancelled -> "Wiederherstellen abgebrochen, ${files(failed)} bleib${if (failed == 1) "t" else "en"} im Papierkorb."
+            else -> "${files(failed)} ${if (failed == 1) "konnte" else "konnten"} nicht wiederhergestellt werden."
         }
         return listOf(done, rest).filter { it.isNotEmpty() }.joinToString(" ")
     }

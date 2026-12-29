@@ -223,13 +223,14 @@ fun FileNavBar(
 /**
  * Wiederherstellung der Scroll-Position je Ordner (Liste). [ready] = die Einträge gehören zu [key]
  * (sonst stünde noch der alte Ordner in der Liste); erst dann wird gesprungen und mitgeschrieben.
+ * [target] >= 0: statt zur gemerkten Position zu diesem Eintrag rollen (Suchtreffer).
  */
 @Composable
-fun FileNavScrollSync(state: LazyListState, memory: FileNavScrollMemory, key: String, ready: Boolean) {
-    LaunchedEffect(key, ready) {
+fun FileNavScrollSync(state: LazyListState, memory: FileNavScrollMemory, key: String, ready: Boolean, target: Int = -1) {
+    LaunchedEffect(key, ready, target) {
         if (!ready) return@LaunchedEffect
         val saved = memory.get(key)
-        state.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
+        if (target >= 0) state.scrollToItem(target) else state.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
             .collect { (i, o) -> memory.save(key, i, o) }
     }
@@ -237,11 +238,11 @@ fun FileNavScrollSync(state: LazyListState, memory: FileNavScrollMemory, key: St
 
 /** Wie [FileNavScrollSync] für die Kachelansicht. */
 @Composable
-fun FileNavScrollSync(state: LazyGridState, memory: FileNavScrollMemory, key: String, ready: Boolean) {
-    LaunchedEffect(key, ready) {
+fun FileNavScrollSync(state: LazyGridState, memory: FileNavScrollMemory, key: String, ready: Boolean, target: Int = -1) {
+    LaunchedEffect(key, ready, target) {
         if (!ready) return@LaunchedEffect
         val saved = memory.get(key)
-        state.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
+        if (target >= 0) state.scrollToItem(target) else state.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
             .collect { (i, o) -> memory.save(key, i, o) }
     }

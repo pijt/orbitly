@@ -41,17 +41,35 @@ object DownloadJobs {
         return n.ifEmpty { "download" }
     }
 
+    /**
+     * Belegt sofort einen freien Namen (.part-Datei), damit zwei gleichzeitige Downloads nie in dieselbe Datei schreiben.
+     * Vorhandene .part-Dateien bleiben unberührt.
+     */
+    internal fun reserve(dir: File, base: String): Pair<String, File> {
+        while (true) {
+            val name = FileNaming.unique(base) { lexists(File(dir, it)) || lexists(File(dir, "$it.part")) }
+            val part = File(dir, "$name.part")
+            if (part.createNewFile()) return name to part
+        }
+    }
+
+    /** Gibt der fertigen .part-Datei ihren Namen; ist er inzwischen belegt, wird nummeriert. null bei Fehler. */
+    internal fun finish(dir: File, name: String, part: File): File? {
+        val target = File(dir, FileNaming.unique(name) { lexists(File(dir, it)) })
+        return if (part.renameTo(target)) target else null
+    }
+
     private fun header(value: String?): String? = value?.takeIf { it.isNotBlank() && '\r' !in it && '\n' !in it }
 
     private fun execute(spec: DownloadSpec, ctx: JobContext): JobOutcome {
         validate(spec.url)?.let { return JobOutcome.failed(it) }
         val dir = spec.destDir
         if (!dir.isDirectory && !dir.mkdirs()) return JobOutcome.failed("Der Zielordner „${dir.name}“ konnte nicht angelegt werden. Bitte einen anderen Ordner wählen.")
-        val name = FileNaming.unique(safeName(spec.fileName)) { File(dir, it).exists() || File(dir, "$it.part").exists() }
-        val target = File(dir, name)
-        val tmp = File(dir, "$name.part")
+        var part: File? = null
         var conn: HttpURLConnection? = null
         try {
+            val (name, tmp) = reserve(dir, safeName(spec.fileName))
+            part = tmp
             conn = (URL(spec.url.trim()).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 30_000
@@ -79,13 +97,14 @@ object DownloadJobs {
                 }
             }
             if (total > 0 && done != total) return JobOutcome.failed("Download unvollständig (${ProgressFormat.bytes(done)} von ${ProgressFormat.bytes(total)}). Bitte noch einmal versuchen.")
-            if (!tmp.renameTo(target)) return JobOutcome.failed("„$name“ konnte nicht gespeichert werden. Bitte den Zielordner prüfen.")
-            return JobOutcome("Heruntergeladen: $name (${ProgressFormat.bytes(done)})", payload = target.absolutePath)
+            val target = finish(dir, name, tmp) ?: return JobOutcome.failed("„$name“ konnte nicht gespeichert werden. Bitte den Zielordner prüfen.")
+            part = null
+            return JobOutcome("Heruntergeladen: ${target.name} (${ProgressFormat.bytes(done)})", payload = target.absolutePath)
         } catch (e: IOException) {
             return JobOutcome.failed("Download fehlgeschlagen. ${JobErrorText.describe(e)}")
         } finally {
             conn?.disconnect()
-            if (tmp.exists()) tmp.delete()
+            part?.delete()
         }
     }
 }

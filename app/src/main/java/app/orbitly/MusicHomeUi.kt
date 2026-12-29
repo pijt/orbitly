@@ -579,7 +579,10 @@ private data class MiniState(
 private data class NowPlaying(val uri: String, val playing: Boolean)
 
 private fun readMini(ctx: Context, known: Map<String, MusicTrack>): MiniState? = runCatching {
-    val p = VideoPlayerActivity.current?.player ?: return null
+    val engine = VideoPlayerActivity.current ?: return null
+    // Privat-Modus gerade beendet: nichts mehr anzeigen, der Dienst beendet die Wiedergabe gleich.
+    if (engine.keeper?.privateEnded == true) return null
+    val p = engine.player
     val item = p.currentMediaItem ?: return null
     val uri = item.localConfiguration?.uri?.toString()
     val track = uri?.let { known[it] }
@@ -696,7 +699,7 @@ private fun MusicOptionsDialog(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("Hintergrundwiedergabe")
-                            Text("Musik läuft weiter, wenn du die App verlässt; die Benachrichtigung mit Steuerung bleibt.", style = MaterialTheme.typography.bodySmall)
+                            Text("Musik läuft weiter, wenn du den Player oder die App verlässt; die Benachrichtigung mit Steuerung bleibt.", style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked = background, onCheckedChange = null)
                     }

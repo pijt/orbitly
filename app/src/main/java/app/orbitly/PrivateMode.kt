@@ -1,6 +1,7 @@
 package app.orbitly
 
 import android.content.Context
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Privat-Modus: solange er aktiv ist, landen Verlauf (zuletzt gespielt, Fortsetz-Positionen, Meistgenutzt,
@@ -12,14 +13,31 @@ object PrivateMode {
     var active: Boolean = false
         private set
 
-    fun enter() { active = true }
+    private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
-    fun leave() { active = false }
+    /** [listener] erfährt jeden Wechsel sofort, auf dem Thread des Aufrufers von [enter]/[leave]. */
+    fun addListener(listener: (Boolean) -> Unit) { listeners.add(listener) }
 
-    /** Vollständiges Beenden: privaten Browser leeren, Modus aus, danach (falls eingeschaltet) vergessen. */
+    fun removeListener(listener: (Boolean) -> Unit) { listeners.remove(listener) }
+
+    fun enter() = change(true)
+
+    fun leave() = change(false)
+
+    private fun change(on: Boolean) {
+        if (active == on) return
+        active = on
+        listeners.forEach { it(on) }
+    }
+
+    /**
+     * Vollständiges Beenden: Modus aus (dabei schließt der Browser seine privaten Tabs), dann deren Daten löschen,
+     * danach (falls eingeschaltet) vergessen. Die Reihenfolge zählt: Eine noch offene Seite könnte neue Cookies anlegen.
+     */
     fun leaveAndClean(context: Context) {
-        PrivateBrowser.wipe()
         leave()
+        Downloader.dropPrivateRequests(context)
+        PrivateBrowser.wipe()
         Forget.purgeOnLeave(context.applicationContext)
     }
 
@@ -38,6 +56,7 @@ object PrivateMode {
             .remove("fm_recent_files_priv").remove("fm_nav_recent_folders_priv").apply()
         for (scope in listOf("video", "music", "gallery", "files")) app.deleteSharedPreferences("usage_${scope}_priv")
         FilePrivateStore.clearHistory(app)
+        FloatingPlayerPrefs.clearPrivate()
         // BrowserStore wählt die Datenbank nach dem Modus: nur im Privat-Modus trifft das den privaten Verlauf.
         if (active) {
             BrowserStore.init(app)

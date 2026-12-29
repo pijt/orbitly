@@ -2,6 +2,7 @@ package app.orbitly
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.Canvas
@@ -16,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -113,6 +118,11 @@ private fun PlayerIconButton(
  * Seitenverhältnis ([aspectLabel]/[onAspectClick]), Ton/Untertitel ([onAudioClick]/[onSubtitleClick]);
  * [onHud] meldet Tempo-Änderungen für die Einblendung ([PlayerHudOverlay]).
  * [onBusyChange] meldet, ob gerade ein Menü offen ist oder die Zeitleiste gezogen wird (dann nicht ausblenden).
+ * [onSeekBy] (Sprung um ±[seekStepMs]), [onRotate], [onPopup] und [onPip] gehören zur Leiste, wenn sie übergeben
+ * werden; der Aufrufer zeigt dafür dann keine eigenen Knöpfe.
+ *
+ * Hochformat: Titel, Zeitleiste, Knopfzeilen. Querformat: nur Zeitleiste und eine Knopfzeile ([PlayerBarLogic]);
+ * alles, was dort nicht steht, liegt in „Mehr“.
  * Der Schlaf-Timer pausiert den Player nach Ablauf und meldet Änderungen über [onSleepChange].
  */
 @Composable
@@ -134,6 +144,11 @@ fun PlayerControls(
     onSettingsChanged: (() -> Unit)? = null,
     handSide: HandSide = HandSide.OFF,
     onBusyChange: ((Boolean) -> Unit)? = null,
+    seekStepMs: Long = 10_000L,
+    onSeekBy: ((Long) -> Unit)? = null,
+    onRotate: (() -> Unit)? = null,
+    onPopup: (() -> Unit)? = null,
+    onPip: (() -> Unit)? = null,
 ) {
     val btn = PlayerHomeLogic.buttonMinDp(handSide).dp
     val ownFeatures = remember { PlayerFeatureState() }
@@ -173,10 +188,56 @@ fun PlayerControls(
         }
     }
 
+    /** Springen, das auch nach einem Fehler wirkt. */
+    fun seekTo(ms: Long) {
+        player.seekTo(ms)
+        PlayerPlayPause.wake(player)
+    }
+
+    fun previousChapter() = seekTo(ChapterLogic.previousStart(chapters, player.currentPosition) ?: 0L)
+    fun nextChapter() { ChapterLogic.nextStart(chapters, player.currentPosition)?.let { seekTo(it) } }
+    fun previousTitle() { player.seekToPreviousMediaItem(); PlayerPlayPause.wake(player) }
+    fun nextTitle() { player.seekToNextMediaItem(); PlayerPlayPause.wake(player) }
+
+    fun stepLoop() {
+        val next = fs.loop.next(player.currentPosition)
+        val more = if (next.startMs != null && !next.active) " – noch einmal tippen setzt das Ende B" else ""
+        Toast.makeText(context, AbLoopHint.text(after = next) + more, Toast.LENGTH_SHORT).show()
+        fs.loop = next
+    }
+
+    fun toggleShuffle() {
+        shuffle = !player.shuffleModeEnabled
+        player.shuffleModeEnabled = shuffle
+        onHud?.invoke(PlayerHudState(HudKind.INFO, if (shuffle) "Zufallswiedergabe ein" else "Zufallswiedergabe aus"))
+    }
+
+    fun cycleRepeat() {
+        player.repeatMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        repeat = player.repeatMode
+        onHud?.invoke(PlayerHudState(HudKind.INFO, "Wiederholen: " + repeatLabel(repeat)))
+    }
+
+    val loopState = when {
+        fs.loop.active -> "ein"
+        fs.loop.startMs != null -> "Anfang gesetzt, Ende fehlt"
+        else -> "aus"
+    }
+    val stepS = (seekStepMs / 1000L).toInt()
+    val configuration = LocalConfiguration.current
+    val flat = PlayerBarLogic.flat(configuration.screenWidthDp, configuration.screenHeightDp)
+
     fun setSpeed(s: Float) {
         player.setPlaybackSpeed(s)
         onHud?.invoke(PlayerHudLogic.speed(s))
     }
+
+    // Beim Drehen des Geräts liegen die Menüs an anderer Stelle: schließen, statt unsichtbar offen zu bleiben.
+    LaunchedEffect(flat) { quickMenu = false; speedMenu = false }
 
     // Solange etwas offen ist oder gezogen wird, darf die Leiste nicht verschwinden (sie nähme das Menü mit).
     val busy = quickMenu || speedMenu || playlistOpen || quickSettings || seeking
@@ -184,10 +245,29 @@ fun PlayerControls(
     LaunchedEffect(busy) { busyCallback?.invoke(busy) }
     DisposableEffect(Unit) { onDispose { busyCallback?.invoke(false) } }
 
+    val speedItems: @Composable () -> Unit = {
+        DropdownMenuItem(
+            text = { Text("Langsamer (-0,05)") },
+            onClick = { setSpeed(PlayerHudLogic.fineStep(speed, false)) },
+        )
+        DropdownMenuItem(
+            text = { Text("Schneller (+0,05)") },
+            onClick = { setSpeed(PlayerHudLogic.fineStep(speed, true)) },
+        )
+        PlayerHudLogic.SPEEDS.forEach { s ->
+            DropdownMenuItem(
+                text = { Text((if (s == speed) "\u2713 " else "") + PlayerHudLogic.formatSpeed(s)) },
+                onClick = { setSpeed(s); speedMenu = false; quickMenu = false },
+                modifier = Modifier.semantics { selected = s == speed },
+            )
+        }
+    }
+
     // Das Menü liegt oben; mit Einhandbedienung stattdessen in der unteren Leiste (Daumen).
-    val menuButton: @Composable () -> Unit = {
-        TextButton(onClick = { menuPage = "main"; quickMenu = true }, colors = playerBarButtonColors(), modifier = Modifier.sizeIn(minWidth = btn, minHeight = btn).semantics { contentDescription = "Menü öffnen" }) {
-            Text("Menü")
+    // [shown] = Knöpfe, die im Querformat schon in der Zeile stehen; null = Hochformat (dort stehen alle Tasten in den Zeilen).
+    val menuButton: @Composable (Set<PlayerBarItem>?) -> Unit = { shown ->
+        TextButton(onClick = { menuPage = "main"; quickMenu = true }, colors = playerBarButtonColors(), modifier = Modifier.sizeIn(minWidth = btn, minHeight = btn).semantics { contentDescription = if (shown == null) "Menü öffnen" else "Mehr" }) {
+            Text(if (shown == null) "Menü" else "Mehr", maxLines = 1)
             DropdownMenu(expanded = quickMenu, onDismissRequest = { quickMenu = false }) {
                 when (menuPage) {
                     "sleep" -> {
@@ -210,27 +290,83 @@ fun PlayerControls(
                             )
                         }
                     }
+                    "speed" -> {
+                        MenuGroupHeader("Tempo")
+                        speedItems()
+                    }
                     "chapters" -> {
                         MenuGroupHeader("Kapitel")
                         val cur = ChapterLogic.currentIndex(chapters, position)
                         chapters.forEachIndexed { i, c ->
                             DropdownMenuItem(
                                 text = { Text((if (i == cur) "\u2713 " else "") + ChapterLogic.label(i, c)) },
-                                onClick = { player.seekTo(c.startMs); quickMenu = false },
+                                onClick = { seekTo(c.startMs); quickMenu = false },
                                 modifier = Modifier.semantics { selected = i == cur },
                             )
                         }
                     }
                     else -> {
                         // Gruppiert: Navigation, Bild und Ton, Einstellungen, Info.
+                        fun hidden(item: PlayerBarItem) = shown != null && item !in shown
+                        if (shown != null && !title.isNullOrBlank()) {
+                            Text(
+                                title,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                        val several = player.mediaItemCount > 1
+                        val seekHidden = onSeekBy != null && hidden(PlayerBarItem.SEEK_BACK)
+                        val titlesHidden = several && hidden(PlayerBarItem.PREVIOUS)
+                        val playlistHere = several && shown != null
+                        if (chapters.isNotEmpty() || seekHidden || playlistHere) MenuGroupHeader("Navigation")
+                        if (seekHidden && onSeekBy != null) {
+                            DropdownMenuItem(
+                                text = { Text(PlayerHudLogic.jumpDescription(seconds = stepS, forward = false)) },
+                                onClick = { onSeekBy(-seekStepMs); PlayerPlayPause.wake(player) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(PlayerHudLogic.jumpDescription(seconds = stepS, forward = true)) },
+                                onClick = { onSeekBy(seekStepMs); PlayerPlayPause.wake(player) },
+                            )
+                        }
+                        if (titlesHidden) {
+                            DropdownMenuItem(
+                                text = { Text("Vorheriger Titel") },
+                                enabled = player.hasPreviousMediaItem(),
+                                onClick = { previousTitle(); quickMenu = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Nächster Titel") },
+                                enabled = player.hasNextMediaItem(),
+                                onClick = { nextTitle(); quickMenu = false },
+                            )
+                        }
+                        if (playlistHere) DropdownMenuItem(
+                            text = { Text("Playlist anzeigen") },
+                            onClick = { playlistOpen = true; quickMenu = false },
+                        )
                         if (chapters.isNotEmpty()) {
-                            MenuGroupHeader("Navigation")
+                            if (shown != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Vorheriges Kapitel") },
+                                    onClick = { previousChapter() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Nächstes Kapitel") },
+                                    enabled = ChapterLogic.nextStart(chapters, position) != null,
+                                    onClick = { nextChapter() },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Kapitel (${chapters.size})") },
                                 onClick = { menuPage = "chapters" },
                             )
                         }
-                        if (onAspectClick != null || onAudioClick != null || onSubtitleClick != null) MenuGroupHeader("Bild und Ton")
+                        if (onAspectClick != null || onAudioClick != null || onSubtitleClick != null ||
+                            (shown != null && (onRotate != null || onPopup != null || onPip != null))
+                        ) MenuGroupHeader("Bild und Ton")
                         if (onAspectClick != null) DropdownMenuItem(
                             text = { Text("Seitenverhältnis" + (aspectLabel?.let { " ($it)" } ?: "")) },
                             onClick = { onAspectClick(); quickMenu = false },
@@ -239,11 +375,49 @@ fun PlayerControls(
                             text = { Text("Ton") },
                             onClick = { onAudioClick(); quickMenu = false },
                         )
-                        if (onSubtitleClick != null) DropdownMenuItem(
+                        if (onSubtitleClick != null && (shown == null || hidden(PlayerBarItem.SUBTITLE))) DropdownMenuItem(
                             text = { Text("Untertitel") },
                             onClick = { onSubtitleClick(); quickMenu = false },
                         )
+                        if (shown != null) {
+                            if (onRotate != null && hidden(PlayerBarItem.ROTATE)) DropdownMenuItem(
+                                text = { Text("Drehen") },
+                                onClick = { onRotate(); quickMenu = false },
+                            )
+                            if (onPopup != null) DropdownMenuItem(
+                                text = { Text("Pop-up") },
+                                onClick = { quickMenu = false; onPopup() },
+                            )
+                            if (onPip != null) DropdownMenuItem(
+                                text = { Text("Bild-in-Bild") },
+                                onClick = { quickMenu = false; onPip() },
+                            )
+                        }
                         MenuGroupHeader("Wiedergabe")
+                        if (shown != null) {
+                            if (hidden(PlayerBarItem.SPEED)) DropdownMenuItem(
+                                text = { Text("Tempo (" + PlayerHudLogic.formatSpeed(speed) + ")") },
+                                onClick = { menuPage = "speed" },
+                            )
+                            // Bleibt offen: der Eintrag zeigt sofort den neuen Zustand.
+                            DropdownMenuItem(
+                                text = { Text("Wiederholen (" + repeatLabel(repeat) + ")") },
+                                onClick = { cycleRepeat() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Zufallswiedergabe (" + (if (shuffle) "ein" else "aus") + ")") },
+                                onClick = { toggleShuffle() },
+                            )
+                            // Nach dem Anfang A steht der Knopf für das Ende B in der Zeile.
+                            if (hidden(PlayerBarItem.AB_LOOP)) DropdownMenuItem(
+                                text = { Text("A-B-Schleife ($loopState)") },
+                                onClick = { stepLoop(); quickMenu = false },
+                            )
+                            if (hidden(PlayerBarItem.LOCK)) DropdownMenuItem(
+                                text = { Text("Bedienung sperren") },
+                                onClick = { quickMenu = false; onLockChange(true) },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Schlaf-Timer (" + PlayerHudLogic.sleepRemainingLabel(fs.sleepEnd, SystemClock.elapsedRealtime()) + ")") },
                             onClick = { menuPage = "sleep" },
@@ -273,17 +447,62 @@ fun PlayerControls(
         return
     }
 
-    Column(modifier.fillMaxWidth().padding(8.dp)) {
+    // Dieselben Knöpfe für Hoch- und Querformat.
+    // Wiedergabe/Pause steht fest neben der Leiste, damit der wichtigste Knopf nie weggescrollt ist.
+    val playButton: @Composable () -> Unit = {
+        PlayerIconButton(if (playing) "Pause" else "Wiedergabe", { playing = PlayerPlayPause.toggle(player) }) {
+            Text(if (playing) "\u23F8" else "\u25B6")
+        }
+    }
+    val lockButton: @Composable () -> Unit = {
+        PlayerIconButton("Bedienung sperren", { onLockChange(true) }) { Text("\uD83D\uDD12") }
+    }
+    val loopButton: @Composable () -> Unit = {
+        PlayerIconButton("A-B-Schleife", { stepLoop() }, state = loopState) {
+            Text(
+                when {
+                    fs.loop.active -> "A-B \u2713"
+                    fs.loop.startMs != null -> "B?"
+                    else -> "A-B"
+                },
+                maxLines = 1,
+            )
+        }
+    }
+    val previousButton: @Composable () -> Unit = {
+        PlayerIconButton("Vorheriger Titel", { previousTitle() }, player.hasPreviousMediaItem()) { Text("\u23EE") }
+    }
+    val nextButton: @Composable () -> Unit = {
+        PlayerIconButton("Nächster Titel", { nextTitle() }, player.hasNextMediaItem()) { Text("\u23ED") }
+    }
+    val speedButton: @Composable () -> Unit = {
+        PlayerIconButton("Tempo " + PlayerHudLogic.formatSpeed(speed), { speedMenu = true }) {
+            Text(PlayerHudLogic.formatSpeed(speed), maxLines = 1)
+            DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) { speedItems() }
+        }
+    }
+    val seekButton: @Composable (Boolean, String) -> Unit = { forward, label ->
+        PlayerIconButton(PlayerHudLogic.jumpDescription(seconds = stepS, forward = forward), {
+            onSeekBy?.invoke(if (forward) seekStepMs else -seekStepMs)
+            PlayerPlayPause.wake(player)
+        }) { Text(label, maxLines = 1) }
+    }
+    val rotateButton: @Composable () -> Unit = {
+        PlayerIconButton("Drehen", { onRotate?.invoke() }) { Text("Drehen", maxLines = 1) }
+    }
+
+    Column(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (flat) 0.dp else 8.dp)) {
         // Oben: Titel und Schnellmenü (nur wenn Titel oder Menü-Funktionen übergeben wurden)
-        if (title != null || onBack != null) {
+        if (!flat && (title != null || onBack != null)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) PlayerIconButton("Zurück", onBack) { Text("<") }
                 Text(title.orEmpty(), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
-                if (!handSide.oneHand) menuButton()
+                if (!handSide.oneHand) menuButton(null)
             }
         }
         // Zeit-Blase beim Ziehen der Zeitleiste
-        if (seeking) {
+        // (im Querformat stattdessen als Einblendung im Bild, damit die Leiste flach bleibt).
+        if (seeking && !(flat && onHud != null)) {
             Text(
                 PlayerHudLogic.seekBubble(seekStart, seekValue.toLong()),
                 color = Color.White,
@@ -303,8 +522,12 @@ fun PlayerControls(
                         thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color(0x66FFFFFF),
                     ),
                     value = (if (seeking) seekValue else position.toFloat()),
-                    onValueChange = { if (!seeking) seekStart = position; seeking = true; seekValue = it },
-                    onValueChangeFinished = { player.seekTo(seekValue.toLong()); seeking = false },
+                    onValueChange = {
+                        if (!seeking) seekStart = position
+                        seeking = true; seekValue = it
+                        if (flat) onHud?.invoke(PlayerHudLogic.seek(it.toLong() - seekStart, it.toLong()))
+                    },
+                    onValueChangeFinished = { seekTo(seekValue.toLong()); seeking = false },
                     valueRange = 0f..(if (duration > 0) duration.toFloat() else 1f),
                     modifier = Modifier.fillMaxWidth().semantics {
                         contentDescription = "Zeitleiste"
@@ -338,14 +561,60 @@ fun PlayerControls(
         LaunchedEffect(handSide, barScroll.maxValue > 0) {
             if (PlayerHomeLogic.scrollToEnd(handSide)) barScroll.scrollTo(barScroll.maxValue) else barScroll.scrollTo(0)
         }
-        // Wiedergabe/Pause steht fest neben der Leiste, damit der wichtigste Knopf nie weggescrollt ist.
-        val playButton: @Composable () -> Unit = {
-            PlayerIconButton(if (playing) "Pause" else "Wiedergabe", { playing = PlayerPlayPause.toggle(player) }) {
-                Text(if (playing) "\u23F8" else "\u25B6")
-            }
-        }
         CompositionLocalProvider(LocalPlayerButtonMin provides btn) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (flat) BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val scale = LocalDensity.current.fontScale
+            val min = btn.value
+            val offered = buildSet {
+                // Ist der Anfang A gesetzt, muss das Ende B mit einem Tipp zu treffen sein.
+                if (fs.loop.startMs != null) add(PlayerBarItem.AB_LOOP)
+                if (onSeekBy != null) { add(PlayerBarItem.SEEK_BACK); add(PlayerBarItem.SEEK_FORWARD) }
+                if (player.mediaItemCount > 1) { add(PlayerBarItem.PREVIOUS); add(PlayerBarItem.NEXT) }
+                if (onSubtitleClick != null) add(PlayerBarItem.SUBTITLE)
+                add(PlayerBarItem.SPEED)
+                if (onRotate != null) add(PlayerBarItem.ROTATE)
+                add(PlayerBarItem.LOCK)
+            }
+            val fixed = PlayerBarLogic.symbolWidth(scale, min) * (if (onBack != null) 2 else 1) + PlayerBarLogic.textWidth(4, scale, min)
+            val room = maxWidth.value - fixed
+            val shown = PlayerBarLogic.visible(width = room, offered = offered, fontScale = scale, min = min)
+            val titleDp = if (title.isNullOrBlank()) 0f else PlayerBarLogic.titleWidth(width = room, shown = shown, fontScale = scale, min = min)
+            val titleText: @Composable () -> Unit = {
+                if (titleDp > 0f) Text(
+                    title.orEmpty(), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(titleDp.dp).padding(horizontal = 8.dp),
+                )
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) PlayerIconButton("Zurück", onBack) { Text("<") }
+                if (handSide != HandSide.RIGHT) playButton()
+                if (handSide == HandSide.LEFT) menuButton(shown)
+                // Die Knöpfe passen nach Schätzung; sollte die Schrift doch breiter sein, lässt sich die Zeile schieben.
+                Row(
+                    Modifier.weight(1f).horizontalScroll(barScroll).semantics { isTraversalGroup = true },
+                    horizontalArrangement = if (handSide == HandSide.RIGHT) Arrangement.End else Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (handSide == HandSide.RIGHT) titleText()
+                    PlayerBarItem.entries.filter { it in shown }.forEach { item ->
+                        when (item) {
+                            PlayerBarItem.AB_LOOP -> loopButton()
+                            PlayerBarItem.SEEK_BACK -> seekButton(false, "-$stepS s")
+                            PlayerBarItem.PREVIOUS -> previousButton()
+                            PlayerBarItem.NEXT -> nextButton()
+                            PlayerBarItem.SEEK_FORWARD -> seekButton(true, "+$stepS s")
+                            PlayerBarItem.SUBTITLE -> PlayerIconButton("Untertitel", { onSubtitleClick?.invoke() }) { Text("Untertitel", maxLines = 1) }
+                            PlayerBarItem.SPEED -> speedButton()
+                            PlayerBarItem.ROTATE -> rotateButton()
+                            PlayerBarItem.LOCK -> lockButton()
+                        }
+                    }
+                    if (handSide != HandSide.RIGHT) titleText()
+                }
+                if (handSide != HandSide.LEFT) menuButton(shown)
+                if (handSide == HandSide.RIGHT) playButton()
+            }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (handSide != HandSide.RIGHT) playButton()
         Row(
             Modifier.weight(1f).horizontalScroll(barScroll).semantics { isTraversalGroup = true },
@@ -353,78 +622,47 @@ fun PlayerControls(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val menuBelow = handSide.oneHand && (title != null || onBack != null)
-            if (menuBelow && handSide == HandSide.LEFT) menuButton()
-            PlayerIconButton("Bedienung sperren", { onLockChange(true) }) { Text("\uD83D\uDD12") }
-            PlayerIconButton("A-B-Schleife", {
-                val next = fs.loop.next(player.currentPosition)
-                val more = if (next.startMs != null && !next.active) " – noch einmal tippen setzt das Ende B" else ""
-                Toast.makeText(context, AbLoopHint.text(after = next) + more, Toast.LENGTH_SHORT).show()
-                fs.loop = next
-            }, state = when {
-                fs.loop.active -> "ein"
-                fs.loop.startMs != null -> "Anfang gesetzt, Ende fehlt"
-                else -> "aus"
-            }) {
-                Text(
-                    when {
-                        fs.loop.active -> "A-B \u2713"
-                        fs.loop.startMs != null -> "B?"
-                        else -> "A-B"
-                    },
-                )
-            }
-            PlayerIconButton("Zufallswiedergabe", {
-                shuffle = !player.shuffleModeEnabled
-                player.shuffleModeEnabled = shuffle
-                onHud?.invoke(PlayerHudState(HudKind.INFO, if (shuffle) "Zufallswiedergabe ein" else "Zufallswiedergabe aus"))
-            }, state = if (shuffle) "ein" else "aus") {
+            if (menuBelow && handSide == HandSide.LEFT) menuButton(null)
+            lockButton()
+            loopButton()
+            PlayerIconButton("Zufallswiedergabe", { toggleShuffle() }, state = if (shuffle) "ein" else "aus") {
                 Text(if (shuffle) "\u21C4\u2713" else "\u21C4")
             }
-            if (chapters.isNotEmpty()) PlayerIconButton("Vorheriges Kapitel", {
-                ChapterLogic.previousStart(chapters, player.currentPosition)?.let { player.seekTo(it) } ?: player.seekTo(0L)
-            }) { Text("\u23EA") }
-            PlayerIconButton("Vorheriger Titel", { player.seekToPreviousMediaItem() }, player.hasPreviousMediaItem()) { Text("\u23EE") }
-            PlayerIconButton("Nächster Titel", { player.seekToNextMediaItem() }, player.hasNextMediaItem()) { Text("\u23ED") }
-            if (chapters.isNotEmpty()) PlayerIconButton("Nächstes Kapitel", {
-                ChapterLogic.nextStart(chapters, player.currentPosition)?.let { player.seekTo(it) }
-            }, ChapterLogic.nextStart(chapters, position) != null) { Text("\u23E9") }
-            PlayerIconButton("Wiederholen", {
-                player.repeatMode = when (player.repeatMode) {
-                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                    else -> Player.REPEAT_MODE_OFF
-                }
-                repeat = player.repeatMode
-                onHud?.invoke(PlayerHudState(HudKind.INFO, "Wiederholen: " + repeatLabel(repeat)))
-            }, state = repeatLabel(repeat)) {
+            if (chapters.isNotEmpty()) PlayerIconButton("Vorheriges Kapitel", { previousChapter() }) { Text("\u23EA") }
+            previousButton()
+            nextButton()
+            if (chapters.isNotEmpty()) PlayerIconButton(
+                "Nächstes Kapitel", { nextChapter() }, ChapterLogic.nextStart(chapters, position) != null,
+            ) { Text("\u23E9") }
+            PlayerIconButton("Wiederholen", { cycleRepeat() }, state = repeatLabel(repeat)) {
                 Text(when (repeat) { Player.REPEAT_MODE_ALL -> "\uD83D\uDD01"; Player.REPEAT_MODE_ONE -> "\uD83D\uDD02"; else -> "\u21BB" })
             }
             if (player.mediaItemCount > 1) PlayerIconButton("Playlist anzeigen", { playlistOpen = true }) { Text("\u2630") }
             if (onAspectClick != null) PlayerIconButton("Seitenverhältnis ändern", onAspectClick) { Text("\u25AD") }
             // Tempo nur hier: Feinschritte und Stufenliste in einem Menü
-            PlayerIconButton("Tempo " + PlayerHudLogic.formatSpeed(speed), { speedMenu = true }) {
-                Text(PlayerHudLogic.formatSpeed(speed))
-                DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Langsamer (-0,05)") },
-                        onClick = { setSpeed(PlayerHudLogic.fineStep(speed, false)) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Schneller (+0,05)") },
-                        onClick = { setSpeed(PlayerHudLogic.fineStep(speed, true)) },
-                    )
-                    PlayerHudLogic.SPEEDS.forEach { s ->
-                        DropdownMenuItem(
-                            text = { Text((if (s == speed) "\u2713 " else "") + PlayerHudLogic.formatSpeed(s)) },
-                            onClick = { setSpeed(s); speedMenu = false },
-                            modifier = Modifier.semantics { selected = s == speed },
-                        )
-                    }
-                }
-            }
-            if (menuBelow && handSide == HandSide.RIGHT) menuButton()
+            speedButton()
+            if (menuBelow && handSide == HandSide.RIGHT) menuButton(null)
         }
         if (handSide == HandSide.RIGHT) playButton()
+        }
+        // Hochformat: Sprung, Drehen und Fenster in einer eigenen Zeile.
+        if (!flat && (onSeekBy != null || onRotate != null || onPopup != null || onPip != null)) {
+            val extraScroll = rememberScrollState()
+            LaunchedEffect(handSide, extraScroll.maxValue > 0) {
+                if (PlayerHomeLogic.scrollToEnd(handSide)) extraScroll.scrollTo(extraScroll.maxValue) else extraScroll.scrollTo(0)
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(extraScroll).semantics { isTraversalGroup = true },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onSeekBy != null) {
+                    seekButton(false, "-$stepS s zurück")
+                    seekButton(true, "+$stepS s vor")
+                }
+                if (onRotate != null) rotateButton()
+                if (onPopup != null) PlayerIconButton("Pop-up", onPopup) { Text("Pop-up", maxLines = 1) }
+                if (onPip != null) PlayerIconButton("Bild-in-Bild", onPip) { Text("Bild-in-Bild", maxLines = 1) }
+            }
         }
         }
     }
@@ -453,7 +691,7 @@ fun PlayerControls(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable {
                                     player.seekTo(i, 0L)
-                                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                                    PlayerPlayPause.wake(player)
                                     player.play(); playlistOpen = false
                                 }.semantics { selected = i == player.currentMediaItemIndex }.padding(vertical = 12.dp),
                             )

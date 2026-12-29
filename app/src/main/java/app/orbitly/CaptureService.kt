@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -23,6 +24,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.widget.Toast
@@ -50,9 +52,42 @@ class CaptureService : Service() {
         private const val CHANNEL_ID = "capture"
         private const val NOTIFICATION_ID = 2
 
+        /** Fertige Aufnahmen; die Adresse der Datei ist der Tag, so behält jede Aufnahme ihre eigene Meldung. */
+        private const val SAVED_NOTIFICATION_ID = 5
+
         @Volatile
         var instance: CaptureService? = null
             private set
+
+        /** Falsch, wenn Benachrichtigungen von Orbitly oder die der Aufnahme ausgeschaltet sind. */
+        fun notificationsVisible(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (!manager.areNotificationsEnabled()) return false
+            val channel = manager.getNotificationChannel(CHANNEL_ID) ?: return true
+            return channel.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        /** Meldung zu einer fertigen Aufnahme: Antippen oder „Ansehen“ öffnet sie, „Teilen“ gibt sie weiter. */
+        private fun notifySaved(context: Context, uri: Uri) {
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            // Eigene Nummer je Datei, sonst zeigte „Teilen“ einer älteren Meldung auf die neueste Aufnahme.
+            val code = uri.hashCode()
+            val view = PendingIntent.getActivity(context, code, ScreenshotStore.viewVideoIntent(context, uri), flags)
+            val share = PendingIntent.getActivity(context, code, ScreenshotStore.shareVideoIntent(uri), flags)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Aufnahme gespeichert")
+                .setContentText("Liegt in Filme/Orbitly")
+                .setContentIntent(view)
+                .setAutoCancel(true)
+                .addAction(0, "Ansehen", view)
+                .addAction(0, "Teilen", share)
+                .build()
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)
+                    .notify(uri.toString(), SAVED_NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     private val lock = Any()
@@ -60,6 +95,13 @@ class CaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var held: Image? = null
+    private var closing = false
+
+    /** Ankunft des neuesten Bildes ([SystemClock.uptimeMillis]). */
+    @Volatile
+    var lastFrameAt = 0L
+        private set
+
     private var width = 0
     private var height = 0
     private var dpi = 0
@@ -183,6 +225,7 @@ class CaptureService : Service() {
                 synchronized(lock) {
                     held?.close()
                     held = image
+                    lastFrameAt = SystemClock.uptimeMillis()
                 }
             }
         }, handler)
@@ -397,25 +440,31 @@ class CaptureService : Service() {
 
         OverlayBus.recording = false
         OverlayService.instance?.setHiddenForRecording(false)
-        demoteFromMicrophone()
-        refreshNotification()
+        // Endet gerade der ganze Dienst, darf keine „läuft“-Meldung mehr entstehen; sie bliebe stehen.
+        if (!closing) {
+            demoteFromMicrophone()
+            refreshNotification()
+        }
         // Wurde während der Aufnahme gedreht, stimmt die Bildgröße für Screenshots sonst nicht mehr.
         handler.post { rebuildForNewSize() }
 
+        val app = applicationContext
         if (stopped && uri != null && region != null && !RecordingLogic.isFullScreen(region, w, h)) {
             toast("Aufnahme gespeichert, Bereich wird zugeschnitten")
-            val app = applicationContext
             RecordingCropper.crop(app, uri, region, w, h) { cropped ->
+                // Nach dem Zuschneiden gibt es die Vollbild-Datei nicht mehr, sonst nur noch sie.
+                notifySaved(app, cropped ?: uri)
                 Toast.makeText(
                     app,
-                    if (cropped != null) "Bereich gespeichert in Filme/Orbitly"
+                    if (cropped != null) RecordingLogic.savedText("Bereich", notificationsVisible(app))
                     else "Zuschneiden fehlgeschlagen, die Vollbild-Aufnahme bleibt erhalten",
                     Toast.LENGTH_LONG,
                 ).show()
             }
             return
         }
-        toast(if (stopped) "Aufnahme gespeichert in Filme/Orbitly" else "Aufnahme war zu kurz und wurde nicht gespeichert")
+        if (stopped && uri != null) notifySaved(app, uri)
+        toast(if (stopped) RecordingLogic.savedText("Aufnahme", notificationsVisible(app)) else "Aufnahme war zu kurz und wurde nicht gespeichert")
     }
 
     private fun toast(text: String) {
@@ -425,6 +474,7 @@ class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        closing = true
         stopRecording()
         instance = null
         OverlayBus.capturing = false

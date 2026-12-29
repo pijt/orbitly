@@ -162,7 +162,7 @@ class HlsDownloadTest {
         val map = segs + ("https://example.org/v/index.m3u8" to media("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n"))
         val out = HlsJobs.execute(spec(dir), ctx(), source(map))
         assertTrue(out.failed)
-        assertEquals("Dieser Stream ist verschlüsselt (AES-128) und kann nicht heruntergeladen werden.", out.message)
+        assertEquals("Dieses Video ist verschlüsselt und kann nicht heruntergeladen werden.", out.message)
         assertEquals(0, dir.listFiles()!!.size)
     }
 
