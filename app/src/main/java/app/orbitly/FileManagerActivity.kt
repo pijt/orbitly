@@ -1560,6 +1560,9 @@ private fun FileManagerScreen(onClose: () -> Unit, folderRequest: String?, onFol
                 grid = grid,
                 onGrid = { grid = it; FmPrefs.saveLastGrid(context, it); FileSettings.notifyChanged() },
             )
+
+            // Laufende und fertige Aufgaben: gehören zum begrenzten Kopf, sonst verdrängen sie bei großer Schrift die Liste
+            JobListBar()
         }
 
         val hiddenN = rawItems.hiddenCount()
@@ -1568,7 +1571,6 @@ private fun FileManagerScreen(onClose: () -> Unit, folderRequest: String?, onFol
         Box(Modifier.fillMaxWidth().height(4.dp)) {
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = "Ordner wird geladen" })
         }
-        JobListBar()
         prog?.let { p ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

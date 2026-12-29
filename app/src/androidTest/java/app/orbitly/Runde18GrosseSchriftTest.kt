@@ -116,7 +116,7 @@ class Runde18GrosseSchriftTest {
                 listHeightsDp().minOrNull()?.let {
                     if (it < 96f) {
                         TestUtil.screenshot(bild)
-                        throw AssertionError("$was: Für die Liste bleiben nur $it dp")
+                        throw AssertionError("$was: Für die Liste bleiben nur $it dp. Alle Listen: ${listHeights()}, Aufgaben: ${JobRunner.shared.jobs.value.size}")
                     }
                 }
                 val ok = runCatching {
